@@ -1,9 +1,9 @@
 {
-  "versionName": "5.4.2",
-  "versionCode": 5004002,
-  "tagName": "v5.4.2",
-  "publishedAt": "2026-12-13T03:45:57Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.4.2/-5.4.2.apk",
-  "sha256": "85d03cdb5035633318b5aded97b973dd8279233eed1b457c4eb4c2eef7fe3e0e",
-  "updateDescription": "1. 慢充新增「尖 / 峰 / 平 / 谷」四档分时电价与多时段设置，充电记录与充后里程自动按时段切片计费\n2. 开启分时电价后自动核算近期慢充实际综合均价，并联动行驶记录电费计算\n3. 修复长时充电中途快照提前锁定结束电量百分比的问题，支持异常记录自动修正\n4. 优化短途行程里程识别与高精电量融合，避免未跨整公里进位的有效短途被过滤或漏算电耗\n5. 还原动态轨迹回放地图为经典高清原色样式"
+  "versionName": "5.4.3",
+  "versionCode": 5004003,
+  "tagName": "v5.4.3",
+  "publishedAt": "2026-12-13T08:00:03Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.4.3/-5.4.3.apk",
+  "sha256": "38bd56de188d750aecdfda297ab4278342ce723770965eabf03199667908757a",
+  "updateDescription": "1. 优化短途行程准入策略，支持识别 200 米及以上上路行驶短途并智能过滤停车场低速挪车\n2. 加固相邻短途与整公里进位行程的融合匹配门禁，防止微短途轨迹错配"
 }
