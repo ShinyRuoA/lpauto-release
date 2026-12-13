@@ -144,6 +144,7 @@ class TripSegmentProcessor:
         self._last_sample_by_vin: Dict[str, TelemetrySample] = {}
         self._parked_since_by_vin: Dict[str, int] = {}
         self._parked_end_ts_by_vin: Dict[str, int] = {}
+        self._gps_dist_by_trip_id: Dict[int, float] = {}
         self._boost_until_ms: int = 0
 
     def activate_boost(self, duration_sec: Optional[int] = None, now_epoch_ms: Optional[int] = None) -> int:
@@ -168,24 +169,36 @@ class TripSegmentProcessor:
         trip: Dict[str, Any],
         last_pt: Optional[Dict[str, Any]],
         sample: TelemetrySample,
+        record_gps_step: bool = True,
     ) -> float:
-        start_mileage = trip.get("start_mileage")
-        if start_mileage is not None and sample.mileage_km is not None:
-            delta = sample.mileage_km - float(start_mileage)
-            if 0.0 <= delta <= 3000.0:
-                return round(delta, 3)
-
-        base_dist = float(trip.get("distance_km") or 0.0)
-        if last_pt and sample.lat is not None and sample.lon is not None:
+        tid = int(trip.get("id") or 0)
+        if tid > 0 and tid not in self._gps_dist_by_trip_id:
+            self._gps_dist_by_trip_id[tid] = self.db.compute_gps_track_distance_km(
+                tid, max_jump_km=self.config.max_jump_km
+            )
+        gps_dist = self._gps_dist_by_trip_id.get(tid, float(trip.get("distance_km") or 0.0))
+        if record_gps_step and last_pt and sample.lat is not None and sample.lon is not None:
             step = haversine_km(
                 float(last_pt["lat"]),
                 float(last_pt["lon"]),
                 sample.lat,
                 sample.lon,
             )
-            if step <= self.config.max_jump_km:
-                return round(base_dist + step, 3)
-        return round(base_dist, 3)
+            if 0.0 <= step <= self.config.max_jump_km:
+                gps_dist = round(gps_dist + step, 4)
+                if tid > 0:
+                    self._gps_dist_by_trip_id[tid] = gps_dist
+
+        start_mileage = trip.get("start_mileage")
+        if start_mileage is not None and sample.mileage_km is not None:
+            delta = sample.mileage_km - float(start_mileage)
+            if 0.0 <= delta <= 3000.0:
+                # 零跑 1318 总里程表为 1km 整数精度：当未跨过整数进位点（delta == 0）且存在合理 GPS 轨迹位移时，采用 GPS 实测距离防吞单
+                if delta < 0.05 and 0.05 <= gps_dist <= 1.35:
+                    return round(gps_dist, 3)
+                return round(delta, 3)
+
+        return round(gps_dist, 3)
 
     def _valid_for_trip(
         self,
@@ -275,19 +288,57 @@ class TripSegmentProcessor:
                             seed_sample = replace(prev_sample, ts_ms=max(0, sample.ts_ms - offset_ms))
 
                 start_ref = seed_sample or sample
+                eff_start_mileage = start_ref.mileage_km
+                eff_start_soc = start_ref.soc
+                eff_start_fuel_soc = start_ref.fuel_soc
+                # 地库无 GPS（prev_sample.lat is None）或早晨首次出车距上次夜间巡检略超 15 分钟时，
+                # 只要上一驻车样本在 30 分钟内、里程连续且期间未补能，仍继承驻车基线的真实起点里程与起点电量，
+                # 避免把驶出地库爬坡后的已掉电读数错当成 start_soc 导致 1km 级短途耗电归零。
+                if (
+                    seed_sample is None
+                    and prev_sample is not None
+                    and not prev_sample.is_driving
+                    and 0 <= (sample.received_at_ms - prev_sample.received_at_ms) <= 30 * 60 * 1000
+                    and prev_sample.mileage_km is not None
+                    and (
+                        sample.mileage_km is None
+                        or 0.0 <= (sample.mileage_km - prev_sample.mileage_km) <= 2.0
+                    )
+                ):
+                    eff_start_mileage = prev_sample.mileage_km
+                    if prev_sample.soc is not None and (
+                        sample.soc is None or 0.0 <= (prev_sample.soc - sample.soc) <= 3.0
+                    ):
+                        eff_start_soc = prev_sample.soc
+                    if prev_sample.fuel_soc is not None and (
+                        sample.fuel_soc is None or 0.0 <= (prev_sample.fuel_soc - sample.fuel_soc) <= 3.0
+                    ):
+                        eff_start_fuel_soc = prev_sample.fuel_soc
+
                 trip_id = self.db.create_trip(
                     vin=vin,
                     start_time_ms=start_ref.ts_ms,
                     start_lat=start_ref.lat,
                     start_lon=start_ref.lon,
-                    start_mileage=start_ref.mileage_km,
-                    start_soc=start_ref.soc,
+                    start_mileage=eff_start_mileage,
+                    start_soc=eff_start_soc,
                     initial_point=start_ref if (start_ref.lat is not None and start_ref.lon is not None) else None,
-                    start_fuel_soc=start_ref.fuel_soc,
+                    start_fuel_soc=eff_start_fuel_soc,
                 )
                 active_trip = self.db.get_active_trip(vin)
                 point_recorded = start_ref.lat is not None and start_ref.lon is not None
                 action = "trip_started"
+
+                if seed_sample is None and active_trip is not None:
+                    init_dist = self._compute_distance_km(active_trip, None, sample, record_gps_step=False)
+                    self.db.update_active_trip_telemetry(
+                        trip_id=trip_id,
+                        vin=vin,
+                        end_mileage=sample.mileage_km,
+                        end_soc=sample.soc,
+                        distance_km=init_dist if init_dist > 0.0 else None,
+                        end_fuel_soc=sample.fuel_soc,
+                    )
 
                 # 如果起跑点来自 prev_sample，则继续尝试写入本次 sample
                 if seed_sample is not None and active_trip is not None:
@@ -382,7 +433,7 @@ class TripSegmentProcessor:
                     final_dist = (
                         updated_dist
                         if updated_dist is not None
-                        else self._compute_distance_km(active_trip, last_pt, sample)
+                        else self._compute_distance_km(active_trip, last_pt, sample, record_gps_step=False)
                     )
                     if point_recorded:
                         parked_end_ts = sample.ts_ms
@@ -400,6 +451,7 @@ class TripSegmentProcessor:
                         distance_km=final_dist,
                         end_fuel_soc=sample.fuel_soc,
                     )
+                    self._gps_dist_by_trip_id.pop(trip_id, None)
                     self._parked_since_by_vin.pop(vin, None)
                     self._parked_end_ts_by_vin.pop(vin, None)
                     action = "trip_completed"
@@ -409,6 +461,16 @@ class TripSegmentProcessor:
                         else resolve_parked_interval_sec(sample.received_at_ms, self.config)
                     )
                 else:
+                    if not point_recorded:
+                        cooldown_dist = self._compute_distance_km(active_trip, last_pt, sample, record_gps_step=False)
+                        self.db.update_active_trip_telemetry(
+                            trip_id=trip_id,
+                            vin=vin,
+                            end_mileage=sample.mileage_km,
+                            end_soc=sample.soc,
+                            distance_km=cooldown_dist,
+                            end_fuel_soc=sample.fuel_soc,
+                        )
                     if parked_since is None:
                         self._parked_since_by_vin[vin] = sample.received_at_ms
                         self._parked_end_ts_by_vin[vin] = sample.ts_ms

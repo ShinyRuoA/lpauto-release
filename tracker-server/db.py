@@ -358,6 +358,92 @@ class TrackerDatabase:
 
         self._run_with_retry(_exec)
         self.repair_polluted_trip_times()
+        self.repair_zero_distance_short_trips()
+
+    def compute_gps_track_distance_km(self, trip_id: int, max_jump_km: float = 15.0) -> float:
+        """基于已记录轨迹点计算单趟行程的真实 GPS 累计轨迹长度（km）。"""
+        from leap_client import haversine_km
+
+        pts = self.query_tracks(trip_id=int(trip_id))
+        if len(pts) < 2:
+            return 0.0
+        total = 0.0
+        prev = pts[0]
+        for cur_pt in pts[1:]:
+            step = haversine_km(
+                float(prev["lat"]),
+                float(prev["lon"]),
+                float(cur_pt["lat"]),
+                float(cur_pt["lon"]),
+            )
+            if 0.0 <= step <= max_jump_km:
+                total += step
+            prev = cur_pt
+        return round(total, 3)
+
+    def repair_zero_distance_short_trips(self, max_jump_km: float = 15.0) -> int:
+        """幂等自愈历史因零跑 1km 整数里程表未跨进位点导致 distance_km=0 的短途行程（按真实 GPS 轨迹回填）。"""
+        from leap_client import haversine_km
+
+        ts_now = now_ms()
+
+        def _exec(conn: Any) -> int:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT id, start_mileage, end_mileage, distance_km, point_count
+                FROM trips
+                WHERE point_count >= 2 AND (distance_km IS NULL OR distance_km < 0.05)
+                """
+            )
+            candidates = cur.fetchall()
+            repaired = 0
+            for t in candidates:
+                tid = int(t["id"])
+                s_mil = t["start_mileage"]
+                e_mil = t["end_mileage"]
+                if s_mil is not None and e_mil is not None:
+                    d = float(e_mil) - float(s_mil)
+                    if d >= 0.05:
+                        continue
+
+                cur.execute(
+                    self._sql(
+                        """
+                        SELECT lat, lon FROM track_points
+                        WHERE trip_id = %s
+                        ORDER BY ts_ms ASC, id ASC
+                        """
+                    ),
+                    (tid,),
+                )
+                pts = cur.fetchall()
+                if len(pts) < 2:
+                    continue
+                gps_km = 0.0
+                prev_pt = pts[0]
+                for p in pts[1:]:
+                    step = haversine_km(
+                        float(prev_pt["lat"]),
+                        float(prev_pt["lon"]),
+                        float(p["lat"]),
+                        float(p["lon"]),
+                    )
+                    if 0.0 <= step <= max_jump_km:
+                        gps_km += step
+                    prev_pt = p
+                gps_km = round(gps_km, 3)
+                if not (0.05 <= gps_km <= 1.35):
+                    continue
+                cur.execute(
+                    self._sql("UPDATE trips SET distance_km = %s, updated_at_ms = %s WHERE id = %s"),
+                    (gps_km, ts_now, tid),
+                )
+                repaired += 1
+            cur.close()
+            return repaired
+
+        return self._run_with_retry(_exec)
 
     def repair_polluted_trip_times(self, max_seed_gap_ms: int = 10 * 60 * 1000) -> int:
         """幂等自愈历史因隔夜驻车旧 sts 污染导致的异常起止时间（仅修复首两点间隔 > 10 分钟的已结行程）。"""
@@ -864,6 +950,72 @@ class TrackerDatabase:
                 updated["point_count"] = int(updated.get("point_count") or 0) + 1
                 updated["updated_at_ms"] = ts_now
                 self._active_trip_by_vin[sample.vin] = updated
+
+    def update_active_trip_telemetry(
+        self,
+        trip_id: int,
+        vin: str,
+        end_mileage: Optional[float] = None,
+        end_soc: Optional[float] = None,
+        distance_km: Optional[float] = None,
+        end_fuel_soc: Optional[float] = None,
+    ) -> bool:
+        """在无新轨迹点写入（如地库无 GPS 或驻车冷却期电量/里程收敛）时，按需轻量刷新 active 行程终点遥测。"""
+        tid = int(trip_id)
+        with self._lock:
+            cached_trip = self._active_trip_by_vin.get(vin)
+            if cached_trip is not None and int(cached_trip.get("id") or 0) == tid:
+                same_mileage = end_mileage is None or cached_trip.get("end_mileage") == end_mileage
+                same_soc = end_soc is None or cached_trip.get("end_soc") == end_soc
+                same_dist = distance_km is None or cached_trip.get("distance_km") == distance_km
+                same_fuel = end_fuel_soc is None or cached_trip.get("end_fuel_soc") == end_fuel_soc
+                if same_mileage and same_soc and same_dist and same_fuel:
+                    return False
+
+        ts_now = now_ms()
+
+        def _exec(conn: Any) -> None:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql(
+                    """
+                    UPDATE trips SET
+                        end_mileage = COALESCE(%s, end_mileage),
+                        end_soc = COALESCE(%s, end_soc),
+                        end_fuel_soc = COALESCE(%s, end_fuel_soc),
+                        distance_km = CASE WHEN %s IS NOT NULL THEN %s ELSE distance_km END,
+                        updated_at_ms = %s
+                    WHERE id = %s AND status = 'active'
+                    """
+                ),
+                (
+                    end_mileage,
+                    end_soc,
+                    end_fuel_soc,
+                    distance_km,
+                    distance_km,
+                    ts_now,
+                    tid,
+                ),
+            )
+            cur.close()
+
+        self._run_with_retry(_exec)
+        with self._lock:
+            cached_trip = self._active_trip_by_vin.get(vin)
+            if cached_trip is not None and int(cached_trip.get("id") or 0) == tid:
+                updated = dict(cached_trip)
+                if end_mileage is not None:
+                    updated["end_mileage"] = end_mileage
+                if end_soc is not None:
+                    updated["end_soc"] = end_soc
+                if end_fuel_soc is not None:
+                    updated["end_fuel_soc"] = end_fuel_soc
+                if distance_km is not None:
+                    updated["distance_km"] = distance_km
+                updated["updated_at_ms"] = ts_now
+                self._active_trip_by_vin[vin] = updated
+        return True
 
     def complete_trip(
         self,
