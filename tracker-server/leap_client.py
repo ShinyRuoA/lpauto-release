@@ -189,6 +189,63 @@ def _to_int(value: Any) -> Optional[int]:
     return int(round(f)) if f is not None else None
 
 
+def _to_bool_flag(value: Any) -> Optional[bool]:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return int(value) != 0
+    text = str(value).strip().lower()
+    if text in ("true", "1", "yes", "on"):
+        return True
+    if text in ("false", "0", "no", "off"):
+        return False
+    num = _to_float(text)
+    if num is not None:
+        return int(round(num)) != 0
+    return None
+
+
+def _electrical_power_kw(voltage_raw: Any, current_raw: Any) -> Optional[float]:
+    def _elec_val(val: Any, unit: str) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, (int, float)):
+            v = float(val)
+            return v if math.isfinite(v) else None
+        txt = str(val).strip().removesuffix(unit).removesuffix(unit.lower()).strip()
+        return _to_float(txt)
+
+    voltage = _elec_val(voltage_raw, "V")
+    current = _elec_val(current_raw, "A")
+    if voltage is None or current is None:
+        return None
+    power = abs(voltage * current) / 1000.0
+    return power if math.isfinite(power) else None
+
+
+def estimate_battery_capacity_kwh(car_type: str = "", has_fuel: bool = False) -> float:
+    """按零跑官方车型标称动力电池容量估算（仅用于主账号同步官方度数前的临时 ΔSOC 估算兜底）。"""
+    t = (car_type or "").strip().upper()
+    is_reev = has_fuel or ("增程" in t) or ("REV" in t) or ("EREV" in t)
+    if "C16" in t:
+        return 28.4 if is_reev else 67.7
+    if "C10" in t:
+        return 28.4 if is_reev else 69.9
+    if "C11" in t:
+        return 43.7 if is_reev else 78.5
+    if "C01" in t:
+        return 43.7 if is_reev else 78.5
+    if "T03" in t:
+        return 41.3
+    if "B10" in t:
+        return 28.4 if is_reev else 54.5
+    if "S01" in t:
+        return 35.6
+    return 28.4 if is_reev else 67.7
+
+
 @dataclass
 class OldAuth:
     account_id: str
@@ -354,6 +411,9 @@ class TelemetrySample:
     vehicle_state: Optional[int]
     is_driving: bool
     fuel_soc: Optional[float] = None
+    charge_state: Optional[int] = None
+    is_fast_charge: Optional[bool] = None
+    car_type: str = ""
 
 
 def _find_object(root: Any, predicate: Callable[[Dict[str, Any]], bool]) -> Optional[Dict[str, Any]]:
@@ -474,6 +534,31 @@ def parse_telemetry(
     if fuel_soc is not None and not (0.0 <= fuel_soc <= 100.0):
         fuel_soc = None
 
+    charge_state = _to_int(
+        signal_map.get("1149") if signal_map.get("1149") is not None else signal_map.get("chargeState")
+    )
+    dc_fast = _to_bool_flag(
+        signal_map.get("1197") if signal_map.get("1197") is not None else signal_map.get("dcInputFastCharge")
+    )
+    ac_slow = _to_bool_flag(
+        signal_map.get("47") if signal_map.get("47") is not None else signal_map.get("acInputSlowCharge")
+    )
+    power_kw = _electrical_power_kw(
+        signal_map.get("1177") if signal_map.get("1177") is not None else signal_map.get("batteryVoltage"),
+        signal_map.get("1178") if signal_map.get("1178") is not None else signal_map.get("batteryCurrent"),
+    )
+    is_fast_charge: Optional[bool]
+    if dc_fast is True:
+        is_fast_charge = True
+    elif ac_slow is True and not (power_kw is not None and power_kw >= 18.0):
+        is_fast_charge = False
+    elif power_kw is not None and power_kw >= 18.0:
+        is_fast_charge = True
+    elif power_kw is not None and 0.8 <= power_kw < 18.0 and charge_state in (1, 2):
+        is_fast_charge = False
+    else:
+        is_fast_charge = None
+
     has_positive_speed = speed_kmh is not None and speed_kmh > 0.0
     in_driving_gear = gear in DRIVING_GEARS
     is_driving = has_positive_speed or in_driving_gear
@@ -492,6 +577,9 @@ def parse_telemetry(
         vehicle_state=vehicle_state,
         is_driving=is_driving,
         fuel_soc=fuel_soc,
+        charge_state=charge_state,
+        is_fast_charge=is_fast_charge,
+        car_type=car_type,
     )
 
 

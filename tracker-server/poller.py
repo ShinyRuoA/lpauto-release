@@ -26,6 +26,7 @@ from leap_client import (
     LeapClient,
     LeapSession,
     TelemetrySample,
+    estimate_battery_capacity_kwh,
     haversine_km,
     now_ms,
 )
@@ -145,6 +146,7 @@ class TripSegmentProcessor:
         self._parked_since_by_vin: Dict[str, int] = {}
         self._parked_end_ts_by_vin: Dict[str, int] = {}
         self._gps_dist_by_trip_id: Dict[int, float] = {}
+        self._charge_watch_by_vin: Dict[str, Dict[str, Any]] = {}
         self._boost_until_ms: int = 0
 
     def activate_boost(self, duration_sec: Optional[int] = None, now_epoch_ms: Optional[int] = None) -> int:
@@ -489,6 +491,7 @@ class TripSegmentProcessor:
                     action = "parked_idle"
                     next_interval = resolve_parked_interval_sec(sample.received_at_ms, self.config)
 
+        self._observe_charge_sample(sample, prev_sample, effective_driving)
         self._last_sample_by_vin[vin] = sample
         return {
             "action": action,
@@ -503,6 +506,201 @@ class TripSegmentProcessor:
             "boost_active": self.is_boost_active(sample.received_at_ms),
             "next_interval_sec": next_interval,
         }
+
+    def _observe_charge_sample(
+        self,
+        sample: TelemetrySample,
+        prev_sample: Optional[TelemetrySample],
+        effective_driving: bool,
+    ) -> None:
+        """在现有轮询中顺带捕获充电总里程锚点与起止 SOC（普通驻车休眠 0 数据库访问，零坐标落库）。"""
+        if (
+            sample.mileage_km is None
+            or sample.mileage_km <= 0.0
+            or sample.soc is None
+            or not (0.0 <= sample.soc <= 100.0)
+        ):
+            return
+
+        vin = sample.vin
+        watch = self._charge_watch_by_vin.get(vin)
+        event_ts = sample.received_at_ms if sample.received_at_ms > 0 else sample.ts_ms
+        is_charging_or_completed = (not effective_driving) and (sample.charge_state in (1, 2))
+
+        def _estimate_kwh(soc_gain: float, is_fast: bool) -> float:
+            if soc_gain <= 0.0:
+                return 0.0
+            cap = estimate_battery_capacity_kwh(sample.car_type, has_fuel=(sample.fuel_soc is not None))
+            eff = 0.94 if is_fast else 0.92
+            return round(((soc_gain / 100.0) * cap) / eff, 2)
+
+        if is_charging_or_completed:
+            if watch is None or abs(sample.mileage_km - float(watch["anchor_mileage_km"])) > 0.5:
+                base_soc = sample.soc
+                base_start_ts = event_ts
+                if (
+                    prev_sample is not None
+                    and not prev_sample.is_driving
+                    and prev_sample.mileage_km is not None
+                    and abs(sample.mileage_km - prev_sample.mileage_km) <= 0.5
+                    and prev_sample.soc is not None
+                    and 0.0 <= prev_sample.soc <= sample.soc
+                ):
+                    base_soc = prev_sample.soc
+                watch = {
+                    "anchor_mileage_km": sample.mileage_km,
+                    "start_ts_ms": base_start_ts,
+                    "last_end_ts_ms": event_ts,
+                    "start_soc": base_soc,
+                    "max_soc": sample.soc,
+                    "is_fast_charge": bool(sample.is_fast_charge is True),
+                    "in_progress": sample.charge_state == 1,
+                    "last_persisted_soc": -1.0,
+                    "last_persisted_state": None,
+                }
+                self._charge_watch_by_vin[vin] = watch
+            else:
+                watch["anchor_mileage_km"] = max(float(watch["anchor_mileage_km"]), sample.mileage_km)
+                watch["last_end_ts_ms"] = max(int(watch["last_end_ts_ms"]), event_ts)
+                watch["max_soc"] = max(float(watch["max_soc"]), sample.soc)
+                watch["start_soc"] = min(float(watch["start_soc"]), sample.soc)
+                if sample.is_fast_charge is True:
+                    watch["is_fast_charge"] = True
+                watch["in_progress"] = sample.charge_state == 1
+
+            soc_gain = float(watch["max_soc"]) - float(watch["start_soc"])
+            est_kwh = _estimate_kwh(soc_gain, bool(watch["is_fast_charge"]))
+            already_persisted = float(watch["last_persisted_soc"]) >= 0.0
+            should_persist = (
+                (not already_persisted and (soc_gain >= 2.0 or (sample.charge_state == 2 and est_kwh >= 1.5)))
+                or (sample.charge_state == 2 and watch["last_persisted_state"] != 2 and (already_persisted or est_kwh >= 1.5))
+                or (already_persisted and (float(watch["max_soc"]) - float(watch["last_persisted_soc"])) >= 3.0)
+            )
+            if should_persist:
+                in_prog = bool(watch["in_progress"])
+                s_soc = float(watch["start_soc"]) if soc_gain >= 0.5 else None
+                e_soc = float(watch["max_soc"])
+                anchor_payload = {
+                    "anchor_mileage_km": float(watch["anchor_mileage_km"]),
+                    "charge_start_ms": int(watch["start_ts_ms"]),
+                    "charge_end_ms": int(watch["last_end_ts_ms"]),
+                    "start_soc": s_soc,
+                    "charged_to_soc": e_soc,
+                    "charged_energy_kwh": est_kwh if est_kwh >= 1.5 else None,
+                    "is_approximate": False,
+                    "is_in_progress": in_prog,
+                }
+                cycle_list = (
+                    [
+                        {
+                            "start_time_ms": int(watch["start_ts_ms"]),
+                            "end_time_ms": int(watch["last_end_ts_ms"]),
+                            "is_fast_charge": bool(watch["is_fast_charge"]),
+                            "energy_kwh": est_kwh,
+                            "energy_estimated": True,
+                            "start_soc": s_soc,
+                            "end_soc": e_soc,
+                            "soc_estimated": in_prog,
+                            "anchor_odometer_km": float(watch["anchor_mileage_km"]),
+                            "is_in_progress": in_prog,
+                        }
+                    ]
+                    if est_kwh >= 1.5
+                    else None
+                )
+                self.db.sync_charge_ledger(vin=vin, anchor=anchor_payload, cycles=cycle_list)
+                watch["last_persisted_soc"] = e_soc
+                watch["last_persisted_state"] = sample.charge_state
+            return
+
+        # 当前未处于充电态：若上一轮仍在充电中则收尾封口，否则仅检查离线驻车大幅补能跃升
+        if watch is not None:
+            if not effective_driving and abs(sample.mileage_km - float(watch["anchor_mileage_km"])) <= 0.5:
+                watch["max_soc"] = max(float(watch["max_soc"]), sample.soc)
+                watch["last_end_ts_ms"] = max(int(watch["last_end_ts_ms"]), event_ts)
+                watch["anchor_mileage_km"] = max(float(watch["anchor_mileage_km"]), sample.mileage_km)
+            soc_gain = float(watch["max_soc"]) - float(watch["start_soc"])
+            est_kwh = _estimate_kwh(soc_gain, bool(watch["is_fast_charge"]))
+            already_persisted = float(watch["last_persisted_soc"]) >= 0.0
+            if already_persisted or soc_gain >= 2.0 or est_kwh >= 1.5:
+                s_soc = float(watch["start_soc"]) if soc_gain >= 0.5 else None
+                e_soc = float(watch["max_soc"])
+                anchor_payload = {
+                    "anchor_mileage_km": float(watch["anchor_mileage_km"]),
+                    "charge_start_ms": int(watch["start_ts_ms"]),
+                    "charge_end_ms": int(watch["last_end_ts_ms"]),
+                    "start_soc": s_soc,
+                    "charged_to_soc": e_soc,
+                    "charged_energy_kwh": est_kwh if est_kwh >= 1.5 else None,
+                    "is_approximate": False,
+                    "is_in_progress": False,
+                }
+                cycle_list = (
+                    [
+                        {
+                            "start_time_ms": int(watch["start_ts_ms"]),
+                            "end_time_ms": int(watch["last_end_ts_ms"]),
+                            "is_fast_charge": bool(watch["is_fast_charge"]),
+                            "energy_kwh": est_kwh,
+                            "energy_estimated": True,
+                            "start_soc": s_soc,
+                            "end_soc": e_soc,
+                            "soc_estimated": False,
+                            "anchor_odometer_km": float(watch["anchor_mileage_km"]),
+                            "is_in_progress": False,
+                        }
+                    ]
+                    if est_kwh >= 1.5
+                    else None
+                )
+                self.db.sync_charge_ledger(vin=vin, anchor=anchor_payload, cycles=cycle_list)
+            self._charge_watch_by_vin.pop(vin, None)
+            return
+
+        if (
+            not effective_driving
+            and prev_sample is not None
+            and not prev_sample.is_driving
+            and prev_sample.mileage_km is not None
+            and prev_sample.soc is not None
+            and abs(sample.mileage_km - prev_sample.mileage_km) <= 0.4
+            and (sample.soc - prev_sample.soc) >= 3.0
+        ):
+            soc_gain = sample.soc - prev_sample.soc
+            est_kwh = _estimate_kwh(soc_gain, False)
+            prev_ts = prev_sample.received_at_ms if prev_sample.received_at_ms > 0 else prev_sample.ts_ms
+            start_ts = min(prev_ts, event_ts)
+            end_ts = max(prev_ts, event_ts)
+            anchor_odo = max(sample.mileage_km, prev_sample.mileage_km)
+            anchor_payload = {
+                "anchor_mileage_km": anchor_odo,
+                "charge_start_ms": start_ts,
+                "charge_end_ms": end_ts,
+                "start_soc": prev_sample.soc,
+                "charged_to_soc": sample.soc,
+                "charged_energy_kwh": est_kwh if est_kwh >= 1.5 else None,
+                "is_approximate": False,
+                "is_in_progress": False,
+            }
+            cycle_list = (
+                [
+                    {
+                        "start_time_ms": start_ts,
+                        "end_time_ms": end_ts,
+                        "is_fast_charge": False,
+                        "energy_kwh": est_kwh,
+                        "energy_estimated": True,
+                        "start_soc": prev_sample.soc,
+                        "end_soc": sample.soc,
+                        "soc_estimated": False,
+                        "anchor_odometer_km": anchor_odo,
+                        "is_in_progress": False,
+                    }
+                ]
+                if est_kwh >= 1.5
+                else None
+            )
+            self.db.sync_charge_ledger(vin=vin, anchor=anchor_payload, cycles=cycle_list)
 
 
 class BackgroundTrackPoller:

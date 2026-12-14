@@ -45,6 +45,8 @@ pinned: false
 - `POST /api/poll/once`：手动触发一次立即采样
 - `POST /api/poller/control`：暂停或恢复后台自动采集
 - `POST /api/poller/boost`：App 打开或解锁时触发短时预备待命（默认 5 分钟内按 `30s` 巡检）
+- `GET /api/charge-ledger?vin=...`：查询指定车辆的充后里程锚点、补能周期档案与电价配置（零坐标落库）
+- `POST /api/charge-ledger/sync`：主/副账号多手机双向同步合并充后里程账本与快/慢充分时电价配置
 
 ## 快速上传到 Hugging Face Space
 

@@ -193,3 +193,34 @@ class TrackerService:
             "count": len(points),
             "coord_system": points[0]["coord_system"] if points else "GCJ02",
         }
+
+    def get_charge_ledger(self, vin: Optional[str] = None, limit: int = 500) -> Dict[str, Any]:
+        effective_vin = (vin or "").strip()
+        if not effective_vin:
+            session = self.db.load_session()
+            effective_vin = session.selected_vin if session else ""
+        if not effective_vin:
+            return {"vin": "", "anchor": None, "cycles": [], "pricing": None}
+        return self.db.get_charge_ledger(vin=effective_vin, max_cycles=limit)
+
+    def sync_charge_ledger(
+        self,
+        vin: Optional[str] = None,
+        anchor: Optional[Dict[str, Any]] = None,
+        cycles: Optional[List[Dict[str, Any]]] = None,
+        pricing: Optional[Dict[str, Any]] = None,
+        limit: int = 500,
+    ) -> Dict[str, Any]:
+        effective_vin = (vin or "").strip()
+        if not effective_vin:
+            session = self.db.load_session()
+            effective_vin = session.selected_vin if session else ""
+        if not effective_vin:
+            raise ValueError("缺少车辆 VIN，且服务端尚未绑定默认车辆")
+        return self.db.sync_charge_ledger(
+            vin=effective_vin,
+            anchor=anchor,
+            cycles=cycles,
+            pricing=pricing,
+            max_cycles=limit,
+        )

@@ -14,7 +14,7 @@ import logging
 import os
 import signal
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 # 禁用 Gradio 在 HF Spaces 上默认开启的 Node SSR 进程，避免其在 ASGI startup 期间抢占 7860 端口
 os.environ["GRADIO_SSR_MODE"] = "False"
@@ -59,6 +59,14 @@ class PollerControlRequest(BaseModel):
 class PollerBoostRequest(BaseModel):
     duration_sec: int = 300
     reason: str = "app_open"
+
+
+class ChargeLedgerSyncRequest(BaseModel):
+    vin: str = ""
+    anchor: Optional[Dict[str, Any]] = None
+    cycles: Optional[List[Dict[str, Any]]] = None
+    pricing: Optional[Dict[str, Any]] = None
+    limit: int = 500
 
 
 def build_fastapi_app(service: TrackerService) -> FastAPI:
@@ -153,6 +161,26 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
     @app.post("/api/poller/boost", dependencies=[Depends(require_secret)])
     def api_poller_boost(req: PollerBoostRequest) -> Dict[str, Any]:
         return service.poller.activate_boost(duration_sec=req.duration_sec, reason=req.reason)
+
+    @app.get("/api/charge-ledger", dependencies=[Depends(require_secret)])
+    def api_get_charge_ledger(
+        vin: Optional[str] = Query(default=None),
+        limit: int = Query(default=500, ge=1, le=500),
+    ) -> Dict[str, Any]:
+        return service.get_charge_ledger(vin=vin, limit=limit)
+
+    @app.post("/api/charge-ledger/sync", dependencies=[Depends(require_secret)])
+    def api_sync_charge_ledger(req: ChargeLedgerSyncRequest) -> Dict[str, Any]:
+        try:
+            return service.sync_charge_ledger(
+                vin=req.vin,
+                anchor=req.anchor,
+                cycles=req.cycles,
+                pricing=req.pricing,
+                limit=req.limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return app
 

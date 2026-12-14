@@ -124,6 +124,46 @@ POSTGRES_DDL = [
     "CREATE INDEX IF NOT EXISTS idx_track_points_vin_ts ON track_points (vin, ts_ms ASC)",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS start_fuel_soc DOUBLE PRECISION",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS end_fuel_soc DOUBLE PRECISION",
+    """
+    CREATE TABLE IF NOT EXISTS charge_cycles (
+        id BIGSERIAL PRIMARY KEY,
+        vin TEXT NOT NULL,
+        start_time_ms BIGINT NOT NULL,
+        end_time_ms BIGINT NOT NULL,
+        is_fast_charge INTEGER NOT NULL DEFAULT 0,
+        energy_kwh DOUBLE PRECISION NOT NULL DEFAULT 0,
+        energy_estimated INTEGER NOT NULL DEFAULT 1,
+        start_soc DOUBLE PRECISION,
+        end_soc DOUBLE PRECISION,
+        soc_estimated INTEGER NOT NULL DEFAULT 0,
+        anchor_odometer_km DOUBLE PRECISION,
+        settled_driven_km DOUBLE PRECISION,
+        is_in_progress INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms BIGINT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_charge_cycles_vin_start ON charge_cycles (vin, start_time_ms DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS charge_anchors (
+        vin TEXT PRIMARY KEY,
+        anchor_mileage_km DOUBLE PRECISION NOT NULL,
+        charge_start_ms BIGINT,
+        charge_end_ms BIGINT NOT NULL,
+        start_soc DOUBLE PRECISION,
+        charged_to_soc DOUBLE PRECISION,
+        charged_energy_kwh DOUBLE PRECISION,
+        is_approximate INTEGER NOT NULL DEFAULT 0,
+        is_in_progress INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms BIGINT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS charge_price_configs (
+        vin TEXT PRIMARY KEY,
+        config_cipher TEXT NOT NULL,
+        updated_at_ms BIGINT NOT NULL
+    )
+    """,
 ]
 
 SQLITE_DDL = [
@@ -183,6 +223,46 @@ SQLITE_DDL = [
     "CREATE INDEX IF NOT EXISTS idx_trips_vin_start ON trips (vin, start_time_ms DESC)",
     "CREATE INDEX IF NOT EXISTS idx_track_points_trip_ts ON track_points (trip_id, ts_ms ASC)",
     "CREATE INDEX IF NOT EXISTS idx_track_points_vin_ts ON track_points (vin, ts_ms ASC)",
+    """
+    CREATE TABLE IF NOT EXISTS charge_cycles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vin TEXT NOT NULL,
+        start_time_ms INTEGER NOT NULL,
+        end_time_ms INTEGER NOT NULL,
+        is_fast_charge INTEGER NOT NULL DEFAULT 0,
+        energy_kwh REAL NOT NULL DEFAULT 0,
+        energy_estimated INTEGER NOT NULL DEFAULT 1,
+        start_soc REAL,
+        end_soc REAL,
+        soc_estimated INTEGER NOT NULL DEFAULT 0,
+        anchor_odometer_km REAL,
+        settled_driven_km REAL,
+        is_in_progress INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_charge_cycles_vin_start ON charge_cycles (vin, start_time_ms DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS charge_anchors (
+        vin TEXT PRIMARY KEY,
+        anchor_mileage_km REAL NOT NULL,
+        charge_start_ms INTEGER,
+        charge_end_ms INTEGER NOT NULL,
+        start_soc REAL,
+        charged_to_soc REAL,
+        charged_energy_kwh REAL,
+        is_approximate INTEGER NOT NULL DEFAULT 0,
+        is_in_progress INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS charge_price_configs (
+        vin TEXT PRIMARY KEY,
+        config_cipher TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
 ]
 
 
@@ -1252,7 +1332,10 @@ class TrackerDatabase:
                         COALESCE(pg_total_relation_size(to_regclass('trips')), 0) AS trips_bytes,
                         COALESCE(pg_total_relation_size(to_regclass('track_points')), 0) AS track_points_bytes,
                         COALESCE(pg_total_relation_size(to_regclass('leap_session')), 0)
-                            + COALESCE(pg_total_relation_size(to_regclass('tracker_meta')), 0) AS meta_bytes
+                            + COALESCE(pg_total_relation_size(to_regclass('tracker_meta')), 0)
+                            + COALESCE(pg_total_relation_size(to_regclass('charge_cycles')), 0)
+                            + COALESCE(pg_total_relation_size(to_regclass('charge_anchors')), 0)
+                            + COALESCE(pg_total_relation_size(to_regclass('charge_price_configs')), 0) AS meta_bytes
                     """
                 )
                 sz_row = cur.fetchone() or {}
@@ -1275,5 +1358,696 @@ class TrackerDatabase:
 
             cur.close()
             return stats
+
+        return self._run_with_retry(_exec)
+
+    # ------------------------------------------------------------ 充后里程与电价配置同步（零经纬度坐标落库）
+
+    @staticmethod
+    def _clean_opt_float(val: Any, low: float, high: float) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return None
+        if not (f == f) or f < low or f > high:  # NaN / range check
+            return None
+        return round(f, 4)
+
+    @classmethod
+    def _sanitize_charge_cycle(cls, raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not isinstance(raw, dict):
+            return None
+        try:
+            start_ms = int(raw.get("start_time_ms") if raw.get("start_time_ms") is not None else (raw.get("startEpochMs") or 0))
+            end_raw = raw.get("end_time_ms") if raw.get("end_time_ms") is not None else raw.get("endEpochMs")
+            end_ms = max(start_ms, int(end_raw) if end_raw is not None else start_ms)
+        except (TypeError, ValueError):
+            return None
+        energy = cls._clean_opt_float(
+            raw.get("energy_kwh") if raw.get("energy_kwh") is not None else raw.get("energyKwh"),
+            0.05,
+            500.0,
+        )
+        if start_ms <= 0 or energy is None:
+            return None
+
+        is_fast_raw = raw.get("is_fast_charge") if raw.get("is_fast_charge") is not None else raw.get("isFastCharge", False)
+        est_raw = raw.get("energy_estimated") if raw.get("energy_estimated") is not None else raw.get("energyEstimated", False)
+        soc_est_raw = raw.get("soc_estimated") if raw.get("soc_estimated") is not None else raw.get("socEstimated", False)
+        in_prog_raw = raw.get("is_in_progress") if raw.get("is_in_progress") is not None else raw.get("isInProgress", False)
+
+        start_soc = cls._clean_opt_float(
+            raw.get("start_soc") if raw.get("start_soc") is not None else raw.get("startSocPercent"),
+            0.0,
+            100.0,
+        )
+        end_soc = cls._clean_opt_float(
+            raw.get("end_soc") if raw.get("end_soc") is not None else raw.get("endSocPercent"),
+            1.0,
+            100.0,
+        )
+        anchor_odo = cls._clean_opt_float(
+            raw.get("anchor_odometer_km") if raw.get("anchor_odometer_km") is not None else raw.get("anchorOdometerKm"),
+            0.1,
+            2_000_000.0,
+        )
+        settled_km = cls._clean_opt_float(
+            raw.get("settled_driven_km") if raw.get("settled_driven_km") is not None else raw.get("settledDrivenKm"),
+            0.0,
+            50_000.0,
+        )
+        return {
+            "start_time_ms": start_ms,
+            "end_time_ms": end_ms,
+            "is_fast_charge": bool(int(is_fast_raw) if isinstance(is_fast_raw, (int, float)) else is_fast_raw),
+            "energy_kwh": round(energy, 2),
+            "energy_estimated": bool(int(est_raw) if isinstance(est_raw, (int, float)) else est_raw),
+            "start_soc": round(start_soc, 1) if start_soc is not None else None,
+            "end_soc": round(end_soc, 1) if end_soc is not None else None,
+            "soc_estimated": bool(int(soc_est_raw) if isinstance(soc_est_raw, (int, float)) else soc_est_raw),
+            "anchor_odometer_km": round(anchor_odo, 1) if anchor_odo is not None else None,
+            "settled_driven_km": round(settled_km, 1) if (settled_km is not None and settled_km >= 0.5) else None,
+            "is_in_progress": bool(int(in_prog_raw) if isinstance(in_prog_raw, (int, float)) else in_prog_raw),
+        }
+
+    @classmethod
+    def _sanitize_charge_anchor(cls, vin: str, raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not isinstance(raw, dict):
+            return None
+        odo = cls._clean_opt_float(
+            raw.get("anchor_mileage_km") if raw.get("anchor_mileage_km") is not None else raw.get("anchorMileageKm"),
+            0.1,
+            2_000_000.0,
+        )
+        try:
+            end_ms = int(
+                raw.get("charge_end_ms") if raw.get("charge_end_ms") is not None else (raw.get("chargeEndEpochMs") or 0)
+            )
+            start_raw = raw.get("charge_start_ms") if raw.get("charge_start_ms") is not None else raw.get("chargeStartEpochMs")
+            start_ms = int(start_raw) if (start_raw is not None and int(start_raw) > 0) else None
+        except (TypeError, ValueError):
+            return None
+        if odo is None or end_ms <= 0:
+            return None
+
+        start_soc = cls._clean_opt_float(
+            raw.get("start_soc") if raw.get("start_soc") is not None else raw.get("startSocPercent"),
+            0.0,
+            100.0,
+        )
+        end_soc = cls._clean_opt_float(
+            raw.get("charged_to_soc") if raw.get("charged_to_soc") is not None else raw.get("chargedToSocPercent"),
+            1.0,
+            100.0,
+        )
+        energy = cls._clean_opt_float(
+            raw.get("charged_energy_kwh") if raw.get("charged_energy_kwh") is not None else raw.get("chargedEnergyKwh"),
+            0.05,
+            500.0,
+        )
+        approx_raw = raw.get("is_approximate") if raw.get("is_approximate") is not None else raw.get("isApproximate", False)
+        in_prog_raw = (
+            raw.get("is_in_progress")
+            if raw.get("is_in_progress") is not None
+            else raw.get("isChargingInProgress", False)
+        )
+        return {
+            "vin": vin,
+            "anchor_mileage_km": round(odo, 1),
+            "charge_start_ms": start_ms,
+            "charge_end_ms": end_ms,
+            "start_soc": round(start_soc, 1) if start_soc is not None else None,
+            "charged_to_soc": round(end_soc, 1) if end_soc is not None else None,
+            "charged_energy_kwh": round(energy, 2) if energy is not None else None,
+            "is_approximate": bool(int(approx_raw) if isinstance(approx_raw, (int, float)) else approx_raw),
+            "is_in_progress": bool(int(in_prog_raw) if isinstance(in_prog_raw, (int, float)) else in_prog_raw),
+        }
+
+    @classmethod
+    def _sanitize_pricing_config(cls, raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not isinstance(raw, dict):
+            return None
+        try:
+            updated_at_ms = int(
+                raw.get("updated_at_ms") if raw.get("updated_at_ms") is not None else (raw.get("updatedAtMs") or 0)
+            )
+        except (TypeError, ValueError):
+            return None
+        if updated_at_ms <= 0:
+            return None
+
+        fast_price = cls._clean_opt_float(
+            raw.get("default_fast_price") if raw.get("default_fast_price") is not None else raw.get("defaultFastPrice"),
+            0.05,
+            15.0,
+        )
+        slow_price = cls._clean_opt_float(
+            raw.get("default_slow_price") if raw.get("default_slow_price") is not None else raw.get("defaultSlowPrice"),
+            0.05,
+            15.0,
+        )
+        if fast_price is None or slow_price is None:
+            return None
+
+        tou_raw = raw.get("slow_tou_config") if raw.get("slow_tou_config") is not None else raw.get("slowTouConfig")
+        if not isinstance(tou_raw, dict):
+            tou_raw = {}
+
+        def _clean_windows(arr: Any) -> List[Dict[str, str]]:
+            if not isinstance(arr, list):
+                return []
+            out: List[Dict[str, str]] = []
+            for item in arr[:12]:
+                if not isinstance(item, dict):
+                    continue
+                s = str(item.get("start") or "").strip()[:5]
+                e = str(item.get("end") or "").strip()[:5]
+                if re.match(r"^\d{2}:\d{2}$", s) and re.match(r"^\d{2}:\d{2}$", e):
+                    out.append({"start": s, "end": e})
+            return out
+
+        clean_tou = {
+            "enabled": bool(tou_raw.get("enabled", False)),
+            "sharpEnabled": bool(tou_raw.get("sharpEnabled", False)),
+            "sharpPrice": cls._clean_opt_float(tou_raw.get("sharpPrice"), 0.05, 15.0) or 0.92,
+            "sharpWindows": _clean_windows(tou_raw.get("sharpWindows")),
+            "peakEnabled": bool(tou_raw.get("peakEnabled", True)),
+            "peakPrice": cls._clean_opt_float(tou_raw.get("peakPrice"), 0.05, 15.0) or 0.58,
+            "peakWindows": _clean_windows(tou_raw.get("peakWindows")),
+            "flatPrice": cls._clean_opt_float(tou_raw.get("flatPrice"), 0.05, 15.0) or slow_price,
+            "flatWindows": _clean_windows(tou_raw.get("flatWindows")),
+            "valleyEnabled": bool(tou_raw.get("valleyEnabled", True)),
+            "valleyPrice": cls._clean_opt_float(tou_raw.get("valleyPrice"), 0.05, 15.0) or 0.38,
+            "valleyWindows": _clean_windows(tou_raw.get("valleyWindows")),
+        }
+
+        custom_raw = raw.get("custom_prices") if raw.get("custom_prices") is not None else raw.get("customPrices")
+        clean_custom: Dict[str, float] = {}
+        if isinstance(custom_raw, dict):
+            pairs: List[Tuple[int, float]] = []
+            for k, v in custom_raw.items():
+                try:
+                    ts_k = int(str(k).strip())
+                except (TypeError, ValueError):
+                    continue
+                p_v = cls._clean_opt_float(v, 0.05, 15.0)
+                if ts_k > 0 and p_v is not None:
+                    pairs.append((ts_k, p_v))
+            pairs.sort(key=lambda item: item[0], reverse=True)
+            for ts_k, p_v in pairs[:200]:
+                clean_custom[str(ts_k)] = p_v
+
+        return {
+            "updated_at_ms": updated_at_ms,
+            "default_fast_price": fast_price,
+            "default_slow_price": slow_price,
+            "slow_tou_config": clean_tou,
+            "custom_prices": clean_custom,
+        }
+
+    @staticmethod
+    def _is_same_charge_cycle(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+        if abs(int(a["start_time_ms"]) - int(b["start_time_ms"])) <= 25 * 60_000:
+            return True
+        if abs(int(a["end_time_ms"]) - int(b["end_time_ms"])) <= 30 * 60_000:
+            return True
+        if bool(a.get("energy_estimated")) or bool(b.get("energy_estimated")):
+            overlap_time = (
+                int(a["start_time_ms"]) <= int(b["end_time_ms"]) + 2 * 3_600_000
+                and int(a["end_time_ms"]) >= int(b["start_time_ms"]) - 2 * 3_600_000
+            )
+            if overlap_time:
+                return True
+            a_odo = a.get("anchor_odometer_km")
+            b_odo = b.get("anchor_odometer_km")
+            if (
+                a_odo is not None
+                and b_odo is not None
+                and abs(float(a_odo) - float(b_odo)) <= 0.5
+                and abs(int(a["end_time_ms"]) - int(b["end_time_ms"])) <= 24 * 3_600_000
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _merge_charge_cycle_pair(old: Dict[str, Any], inc: Dict[str, Any]) -> Dict[str, Any]:
+        old_exact = (not bool(old.get("energy_estimated"))) and float(old.get("energy_kwh") or 0.0) > 0.0
+        inc_exact = (not bool(inc.get("energy_estimated"))) and float(inc.get("energy_kwh") or 0.0) > 0.0
+
+        if inc_exact and not old_exact:
+            start_ms = int(inc["start_time_ms"])
+            end_ms = int(inc["end_time_ms"])
+            is_fast = bool(inc["is_fast_charge"])
+            energy_kwh = float(inc["energy_kwh"])
+            energy_estimated = False
+        elif old_exact and not inc_exact:
+            start_ms = int(old["start_time_ms"])
+            end_ms = int(old["end_time_ms"])
+            is_fast = bool(old["is_fast_charge"])
+            energy_kwh = float(old["energy_kwh"])
+            energy_estimated = False
+        else:
+            if abs(int(old["start_time_ms"]) - int(inc["start_time_ms"])) <= 60 * 60_000:
+                start_ms = min(int(old["start_time_ms"]), int(inc["start_time_ms"]))
+            else:
+                start_ms = int(inc["start_time_ms"]) if int(inc["end_time_ms"]) >= int(old["end_time_ms"]) else int(old["start_time_ms"])
+            end_ms = max(start_ms, int(old["end_time_ms"]), int(inc["end_time_ms"]))
+            energy_kwh = max(float(old["energy_kwh"]), float(inc["energy_kwh"]))
+            is_fast = bool(inc["is_fast_charge"] or old["is_fast_charge"]) if (not old_exact and not inc_exact) else bool(inc["is_fast_charge"])
+            energy_estimated = not (old_exact or inc_exact)
+
+        if not energy_estimated:
+            is_in_progress = False
+        elif int(inc["end_time_ms"]) > int(old["end_time_ms"]) + 60_000:
+            is_in_progress = bool(inc.get("is_in_progress", False))
+        elif int(old["end_time_ms"]) > int(inc["end_time_ms"]) + 60_000:
+            is_in_progress = bool(old.get("is_in_progress", False))
+        else:
+            is_in_progress = bool(old.get("is_in_progress", False)) and bool(inc.get("is_in_progress", False))
+
+        old_odo = old.get("anchor_odometer_km")
+        inc_odo = inc.get("anchor_odometer_km")
+        if old_odo is not None and inc_odo is not None:
+            if abs(float(old_odo) - float(inc_odo)) <= 0.5:
+                anchor_odo: Optional[float] = max(float(old_odo), float(inc_odo))
+            elif inc_exact and not old_exact:
+                anchor_odo = float(inc_odo)
+            elif old_exact and not inc_exact:
+                anchor_odo = float(old_odo)
+            else:
+                anchor_odo = float(inc_odo) if int(inc["end_time_ms"]) >= int(old["end_time_ms"]) else float(old_odo)
+        else:
+            anchor_odo = float(inc_odo) if inc_odo is not None else (float(old_odo) if old_odo is not None else None)
+
+        old_s, old_e, old_soc_est = old.get("start_soc"), old.get("end_soc"), bool(old.get("soc_estimated", False))
+        inc_s, inc_e, inc_soc_est = inc.get("start_soc"), inc.get("end_soc"), bool(inc.get("soc_estimated", False))
+        old_has_soc = old_s is not None or old_e is not None
+        inc_has_soc = inc_s is not None or inc_e is not None
+
+        if inc_has_soc and (not inc_soc_est) and (not old_has_soc or old_soc_est):
+            start_soc = inc_s if inc_s is not None else old_s
+            end_soc = inc_e if inc_e is not None else old_e
+            soc_estimated = False
+        elif old_has_soc and (not old_soc_est) and (not inc_has_soc or inc_soc_est):
+            start_soc = old_s if old_s is not None else inc_s
+            end_soc = old_e if old_e is not None else inc_e
+            soc_estimated = False
+        else:
+            start_soc = (
+                min(float(old_s), float(inc_s))
+                if (old_s is not None and inc_s is not None)
+                else (inc_s if inc_s is not None else old_s)
+            )
+            end_soc = (
+                max(float(old_e), float(inc_e))
+                if (old_e is not None and inc_e is not None)
+                else (inc_e if inc_e is not None else old_e)
+            )
+            soc_estimated = (old_soc_est and inc_soc_est) if (old_has_soc and inc_has_soc) else (inc_soc_est if inc_has_soc else old_soc_est)
+
+        if start_soc is not None and end_soc is not None and float(start_soc) >= float(end_soc):
+            if inc_s is not None and inc_e is not None and float(inc_s) < float(inc_e):
+                start_soc, end_soc = inc_s, inc_e
+            elif old_s is not None and old_e is not None and float(old_s) < float(old_e):
+                start_soc, end_soc = old_s, old_e
+            else:
+                start_soc = None
+
+        old_settled = old.get("settled_driven_km")
+        inc_settled = inc.get("settled_driven_km")
+        settled_km = inc_settled if (inc_settled is not None and float(inc_settled) >= 0.5) else old_settled
+
+        return {
+            "start_time_ms": start_ms,
+            "end_time_ms": end_ms,
+            "is_fast_charge": is_fast,
+            "energy_kwh": round(energy_kwh, 2),
+            "energy_estimated": energy_estimated,
+            "start_soc": round(float(start_soc), 1) if start_soc is not None else None,
+            "end_soc": round(float(end_soc), 1) if end_soc is not None else None,
+            "soc_estimated": soc_estimated,
+            "anchor_odometer_km": round(float(anchor_odo), 1) if anchor_odo is not None else None,
+            "settled_driven_km": round(float(settled_km), 1) if (settled_km is not None and float(settled_km) >= 0.5) else None,
+            "is_in_progress": is_in_progress,
+        }
+
+    @staticmethod
+    def _merge_charge_anchor(old: Optional[Dict[str, Any]], inc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if old is None:
+            return inc
+        if inc is None:
+            return old
+
+        old_approx = bool(old.get("is_approximate", False))
+        inc_approx = bool(inc.get("is_approximate", False))
+        old_odo = float(old["anchor_mileage_km"])
+        inc_odo = float(inc["anchor_mileage_km"])
+        old_end = int(old["charge_end_ms"])
+        inc_end = int(inc["charge_end_ms"])
+
+        same_spot = abs(old_odo - inc_odo) <= 0.5 and abs(old_end - inc_end) <= 12 * 3_600_000
+        if same_spot:
+            if old_approx and not inc_approx:
+                return inc
+            if inc_approx and not old_approx:
+                merged_same = dict(old)
+                if merged_same.get("charged_energy_kwh") is None and inc.get("charged_energy_kwh") is not None:
+                    merged_same["charged_energy_kwh"] = inc["charged_energy_kwh"]
+                return merged_same
+
+            s_soc_candidates = [v for v in (old.get("start_soc"), inc.get("start_soc")) if v is not None]
+            e_soc_candidates = [v for v in (old.get("charged_to_soc"), inc.get("charged_to_soc")) if v is not None]
+            e_soc = max(e_soc_candidates) if e_soc_candidates else None
+            s_soc = min(s_soc_candidates) if s_soc_candidates else None
+            if s_soc is not None and e_soc is not None and float(s_soc) >= float(e_soc):
+                s_soc = inc.get("start_soc") if (inc.get("start_soc") is not None and float(inc["start_soc"]) < float(e_soc)) else None
+
+            s_ts_candidates = [int(v) for v in (old.get("charge_start_ms"), inc.get("charge_start_ms")) if v is not None and int(v) > 0]
+            energy = inc.get("charged_energy_kwh") if inc.get("charged_energy_kwh") is not None else old.get("charged_energy_kwh")
+            if old.get("charged_energy_kwh") is not None and inc.get("charged_energy_kwh") is not None:
+                energy = inc["charged_energy_kwh"] if inc_end >= old_end else old["charged_energy_kwh"]
+
+            if inc_end > old_end + 60_000:
+                in_prog = bool(inc.get("is_in_progress", False))
+            elif old_end > inc_end + 60_000:
+                in_prog = bool(old.get("is_in_progress", False))
+            else:
+                in_prog = bool(old.get("is_in_progress", False)) and bool(inc.get("is_in_progress", False))
+
+            return {
+                "vin": old["vin"],
+                "anchor_mileage_km": round(max(old_odo, inc_odo), 1),
+                "charge_start_ms": min(s_ts_candidates) if s_ts_candidates else None,
+                "charge_end_ms": max(old_end, inc_end),
+                "start_soc": round(float(s_soc), 1) if s_soc is not None else None,
+                "charged_to_soc": round(float(e_soc), 1) if e_soc is not None else None,
+                "charged_energy_kwh": energy,
+                "is_approximate": old_approx and inc_approx,
+                "is_in_progress": in_prog,
+            }
+
+        # 非同一位置充电：真实锚点优先，或显著更新的充电周期胜出
+        if inc_approx and not old_approx:
+            if inc_end > old_end + 30 * 60_000 and inc_odo > old_odo + 0.5:
+                return inc
+            return old
+        if old_approx and not inc_approx:
+            if old_end > inc_end + 30 * 60_000 and old_odo > inc_odo + 0.5:
+                return old
+            return inc
+        if inc_odo > old_odo + 0.5 or inc_end > old_end + 15 * 60_000:
+            return inc
+        return old
+
+    @staticmethod
+    def _row_to_cycle_dict(row: Any) -> Dict[str, Any]:
+        d = dict(row)
+        return {
+            "start_time_ms": int(d["start_time_ms"]),
+            "end_time_ms": int(d["end_time_ms"]),
+            "is_fast_charge": bool(d["is_fast_charge"]),
+            "energy_kwh": float(d["energy_kwh"]),
+            "energy_estimated": bool(d["energy_estimated"]),
+            "start_soc": float(d["start_soc"]) if d.get("start_soc") is not None else None,
+            "end_soc": float(d["end_soc"]) if d.get("end_soc") is not None else None,
+            "soc_estimated": bool(d.get("soc_estimated", 0)),
+            "anchor_odometer_km": float(d["anchor_odometer_km"]) if d.get("anchor_odometer_km") is not None else None,
+            "settled_driven_km": float(d["settled_driven_km"]) if d.get("settled_driven_km") is not None else None,
+            "is_in_progress": bool(d.get("is_in_progress", 0)),
+        }
+
+    @staticmethod
+    def _row_to_anchor_dict(row: Any) -> Dict[str, Any]:
+        d = dict(row)
+        return {
+            "vin": str(d["vin"]),
+            "anchor_mileage_km": float(d["anchor_mileage_km"]),
+            "charge_start_ms": int(d["charge_start_ms"]) if d.get("charge_start_ms") is not None else None,
+            "charge_end_ms": int(d["charge_end_ms"]),
+            "start_soc": float(d["start_soc"]) if d.get("start_soc") is not None else None,
+            "charged_to_soc": float(d["charged_to_soc"]) if d.get("charged_to_soc") is not None else None,
+            "charged_energy_kwh": float(d["charged_energy_kwh"]) if d.get("charged_energy_kwh") is not None else None,
+            "is_approximate": bool(d.get("is_approximate", 0)),
+            "is_in_progress": bool(d.get("is_in_progress", 0)),
+        }
+
+    def get_charge_ledger(self, vin: str, max_cycles: int = 500) -> Dict[str, Any]:
+        clean_vin = (vin or "").strip()
+        if not clean_vin:
+            return {"vin": "", "anchor": None, "cycles": [], "pricing": None}
+        safe_limit = max(1, min(int(max_cycles), 500))
+
+        def _exec(conn: Any) -> Dict[str, Any]:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql("SELECT * FROM charge_anchors WHERE vin = %s"),
+                (clean_vin,),
+            )
+            anchor_row = cur.fetchone()
+            anchor = self._row_to_anchor_dict(anchor_row) if anchor_row else None
+
+            cur.execute(
+                self._sql(
+                    """
+                    SELECT * FROM charge_cycles
+                    WHERE vin = %s
+                    ORDER BY start_time_ms DESC
+                    LIMIT %s
+                    """
+                ),
+                (clean_vin, safe_limit),
+            )
+            cycles = [self._row_to_cycle_dict(r) for r in cur.fetchall()]
+
+            cur.execute(
+                self._sql("SELECT config_cipher, updated_at_ms FROM charge_price_configs WHERE vin = %s"),
+                (clean_vin,),
+            )
+            price_row = cur.fetchone()
+            pricing: Optional[Dict[str, Any]] = None
+            if price_row:
+                try:
+                    pricing = self.cipher.decrypt_json(str(price_row["config_cipher"]))
+                except Exception:
+                    pricing = None
+            cur.close()
+            return {"vin": clean_vin, "anchor": anchor, "cycles": cycles, "pricing": pricing}
+
+        return self._run_with_retry(_exec)
+
+    def sync_charge_ledger(
+        self,
+        vin: str,
+        anchor: Optional[Dict[str, Any]] = None,
+        cycles: Optional[List[Dict[str, Any]]] = None,
+        pricing: Optional[Dict[str, Any]] = None,
+        max_cycles: int = 500,
+    ) -> Dict[str, Any]:
+        clean_vin = (vin or "").strip()
+        if not clean_vin:
+            raise ValueError("vin 不能为空")
+        safe_limit = max(1, min(int(max_cycles), 500))
+
+        clean_anchor = self._sanitize_charge_anchor(clean_vin, anchor) if isinstance(anchor, dict) else None
+        clean_cycles = (
+            [c for c in (self._sanitize_charge_cycle(item) for item in cycles) if c is not None]
+            if isinstance(cycles, list)
+            else []
+        )
+        clean_pricing = self._sanitize_pricing_config(pricing) if isinstance(pricing, dict) else None
+        ts_now = now_ms()
+
+        def _exec(conn: Any) -> Dict[str, Any]:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql("SELECT * FROM charge_anchors WHERE vin = %s"),
+                (clean_vin,),
+            )
+            anchor_row = cur.fetchone()
+            stored_anchor = self._row_to_anchor_dict(anchor_row) if anchor_row else None
+
+            cur.execute(
+                self._sql(
+                    """
+                    SELECT * FROM charge_cycles
+                    WHERE vin = %s
+                    ORDER BY start_time_ms ASC
+                    """
+                ),
+                (clean_vin,),
+            )
+            working: List[Dict[str, Any]] = [self._row_to_cycle_dict(r) for r in cur.fetchall()]
+
+            cycles_changed = False
+            for inc in sorted(clean_cycles, key=lambda x: int(x["start_time_ms"])):
+                matching_indices = [
+                    idx for idx, existing in enumerate(working) if self._is_same_charge_cycle(existing, inc)
+                ]
+                if not matching_indices:
+                    working.append(inc)
+                    cycles_changed = True
+                else:
+                    primary_idx = matching_indices[0]
+                    merged = self._merge_charge_cycle_pair(working[primary_idx], inc)
+                    for extra_idx in matching_indices[1:]:
+                        merged = self._merge_charge_cycle_pair(working[extra_idx], merged)
+                    if merged != working[primary_idx] or len(matching_indices) > 1:
+                        working[primary_idx] = merged
+                        for dup_idx in reversed(matching_indices[1:]):
+                            if working[dup_idx].get("energy_estimated", False) or len(matching_indices) > 1:
+                                working.pop(dup_idx)
+                        cycles_changed = True
+
+            if working:
+                working.sort(key=lambda x: int(x["start_time_ms"]))
+                if len(working) > safe_limit:
+                    working = working[-safe_limit:]
+                    cycles_changed = True
+
+                for idx in range(len(working)):
+                    cur_c = working[idx]
+                    is_last = idx == len(working) - 1
+                    if is_last:
+                        if cur_c.get("settled_driven_km") is not None:
+                            cur_c = {**cur_c, "settled_driven_km": None}
+                            working[idx] = cur_c
+                            cycles_changed = True
+                    else:
+                        nxt_c = working[idx + 1]
+                        cur_odo = cur_c.get("anchor_odometer_km")
+                        nxt_odo = nxt_c.get("anchor_odometer_km")
+                        sealed = cur_c.get("settled_driven_km")
+                        if cur_odo is not None and nxt_odo is not None:
+                            delta = round(float(nxt_odo) - float(cur_odo), 1)
+                            if delta >= 0.5:
+                                sealed = delta
+                        if sealed != cur_c.get("settled_driven_km") or cur_c.get("is_in_progress"):
+                            cur_c = {**cur_c, "settled_driven_km": sealed, "is_in_progress": False}
+                            working[idx] = cur_c
+                            cycles_changed = True
+
+            if cycles_changed:
+                cur.execute(self._sql("DELETE FROM charge_cycles WHERE vin = %s"), (clean_vin,))
+                for item in working:
+                    cur.execute(
+                        self._sql(
+                            """
+                            INSERT INTO charge_cycles (
+                                vin, start_time_ms, end_time_ms, is_fast_charge,
+                                energy_kwh, energy_estimated, start_soc, end_soc,
+                                soc_estimated, anchor_odometer_km, settled_driven_km,
+                                is_in_progress, updated_at_ms
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            """
+                        ),
+                        (
+                            clean_vin,
+                            int(item["start_time_ms"]),
+                            int(item["end_time_ms"]),
+                            1 if item.get("is_fast_charge") else 0,
+                            float(item["energy_kwh"]),
+                            1 if item.get("energy_estimated") else 0,
+                            item.get("start_soc"),
+                            item.get("end_soc"),
+                            1 if item.get("soc_estimated") else 0,
+                            item.get("anchor_odometer_km"),
+                            item.get("settled_driven_km"),
+                            1 if item.get("is_in_progress") else 0,
+                            ts_now,
+                        ),
+                    )
+
+            merged_anchor = self._merge_charge_anchor(stored_anchor, clean_anchor)
+            if working:
+                latest_c = working[-1]
+                if latest_c.get("anchor_odometer_km") is not None:
+                    derived_anchor = {
+                        "vin": clean_vin,
+                        "anchor_mileage_km": float(latest_c["anchor_odometer_km"]),
+                        "charge_start_ms": int(latest_c["start_time_ms"]),
+                        "charge_end_ms": int(latest_c["end_time_ms"]),
+                        "start_soc": latest_c.get("start_soc"),
+                        "charged_to_soc": latest_c.get("end_soc"),
+                        "charged_energy_kwh": float(latest_c["energy_kwh"]),
+                        "is_approximate": False,
+                        "is_in_progress": bool(latest_c.get("is_in_progress", False)),
+                    }
+                    merged_anchor = self._merge_charge_anchor(merged_anchor, derived_anchor)
+
+            if merged_anchor is not None and merged_anchor != stored_anchor:
+                cur.execute(
+                    self._sql(
+                        """
+                        INSERT INTO charge_anchors (
+                            vin, anchor_mileage_km, charge_start_ms, charge_end_ms,
+                            start_soc, charged_to_soc, charged_energy_kwh,
+                            is_approximate, is_in_progress, updated_at_ms
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (vin) DO UPDATE SET
+                            anchor_mileage_km = EXCLUDED.anchor_mileage_km,
+                            charge_start_ms = EXCLUDED.charge_start_ms,
+                            charge_end_ms = EXCLUDED.charge_end_ms,
+                            start_soc = EXCLUDED.start_soc,
+                            charged_to_soc = EXCLUDED.charged_to_soc,
+                            charged_energy_kwh = EXCLUDED.charged_energy_kwh,
+                            is_approximate = EXCLUDED.is_approximate,
+                            is_in_progress = EXCLUDED.is_in_progress,
+                            updated_at_ms = EXCLUDED.updated_at_ms
+                        """
+                    ),
+                    (
+                        clean_vin,
+                        float(merged_anchor["anchor_mileage_km"]),
+                        merged_anchor.get("charge_start_ms"),
+                        int(merged_anchor["charge_end_ms"]),
+                        merged_anchor.get("start_soc"),
+                        merged_anchor.get("charged_to_soc"),
+                        merged_anchor.get("charged_energy_kwh"),
+                        1 if merged_anchor.get("is_approximate") else 0,
+                        1 if merged_anchor.get("is_in_progress") else 0,
+                        ts_now,
+                    ),
+                )
+
+            cur.execute(
+                self._sql("SELECT config_cipher, updated_at_ms FROM charge_price_configs WHERE vin = %s"),
+                (clean_vin,),
+            )
+            price_row = cur.fetchone()
+            final_pricing: Optional[Dict[str, Any]] = None
+            stored_price_ts = int(price_row["updated_at_ms"] or 0) if price_row else 0
+            if price_row:
+                try:
+                    final_pricing = self.cipher.decrypt_json(str(price_row["config_cipher"]))
+                except Exception:
+                    final_pricing = None
+                    stored_price_ts = 0
+
+            if clean_pricing is not None and int(clean_pricing["updated_at_ms"]) > stored_price_ts:
+                cipher_text = self.cipher.encrypt_json(clean_pricing)
+                cur.execute(
+                    self._sql(
+                        """
+                        INSERT INTO charge_price_configs (vin, config_cipher, updated_at_ms)
+                        VALUES (%s, %s, %s)
+                        ON CONFLICT (vin) DO UPDATE SET
+                            config_cipher = EXCLUDED.config_cipher,
+                            updated_at_ms = EXCLUDED.updated_at_ms
+                        """
+                    ),
+                    (clean_vin, cipher_text, int(clean_pricing["updated_at_ms"])),
+                )
+                final_pricing = clean_pricing
+
+            cur.close()
+            cycles_desc = list(reversed(working))
+            return {
+                "vin": clean_vin,
+                "anchor": merged_anchor,
+                "cycles": cycles_desc,
+                "pricing": final_pricing,
+            }
 
         return self._run_with_retry(_exec)
