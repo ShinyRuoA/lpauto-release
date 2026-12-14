@@ -66,7 +66,17 @@ class ChargeLedgerSyncRequest(BaseModel):
     anchor: Optional[Dict[str, Any]] = None
     cycles: Optional[List[Dict[str, Any]]] = None
     pricing: Optional[Dict[str, Any]] = None
-    limit: int = 500
+    limit: int = 2000
+
+
+class TripLocationsUpdateRequest(BaseModel):
+    vin: str = ""
+    items: List[Dict[str, Any]] = []
+
+
+class VehicleProfileSyncRequest(BaseModel):
+    vin: str = ""
+    profile: Optional[Dict[str, Any]] = None
 
 
 def build_fastapi_app(service: TrackerService) -> FastAPI:
@@ -165,7 +175,7 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
     @app.get("/api/charge-ledger", dependencies=[Depends(require_secret)])
     def api_get_charge_ledger(
         vin: Optional[str] = Query(default=None),
-        limit: int = Query(default=500, ge=1, le=500),
+        limit: int = Query(default=2000, ge=1, le=2000),
     ) -> Dict[str, Any]:
         return service.get_charge_ledger(vin=vin, limit=limit)
 
@@ -181,6 +191,35 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/trips/locations", dependencies=[Depends(require_secret)])
+    def api_update_trip_locations(req: TripLocationsUpdateRequest) -> Dict[str, Any]:
+        return service.update_trip_locations(vin=req.vin, items=req.items)
+
+    @app.get("/api/vehicle-profile", dependencies=[Depends(require_secret)])
+    def api_get_vehicle_profile(vin: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+        return service.get_vehicle_profile(vin=vin)
+
+    @app.post("/api/vehicle-profile/sync", dependencies=[Depends(require_secret)])
+    def api_sync_vehicle_profile(req: VehicleProfileSyncRequest) -> Dict[str, Any]:
+        try:
+            return service.sync_vehicle_profile(vin=req.vin, profile=req.profile)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/parked-drains", dependencies=[Depends(require_secret)])
+    def api_list_parked_drains(
+        vin: Optional[str] = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=200),
+    ) -> Dict[str, Any]:
+        return service.list_parked_drains(vin=vin, limit=limit)
+
+    @app.get("/api/health-snapshots", dependencies=[Depends(require_secret)])
+    def api_list_health_snapshots(
+        vin: Optional[str] = Query(default=None),
+        limit: int = Query(default=90, ge=1, le=120),
+    ) -> Dict[str, Any]:
+        return service.list_health_snapshots(vin=vin, limit=limit)
 
     return app
 

@@ -47,6 +47,10 @@ pinned: false
 - `POST /api/poller/boost`：App 打开或解锁时触发短时预备待命（默认 5 分钟内按 `30s` 巡检）
 - `GET /api/charge-ledger?vin=...`：查询指定车辆的充后里程锚点、补能周期档案与电价配置（零坐标落库）
 - `POST /api/charge-ledger/sync`：主/副账号多手机双向同步合并充后里程账本与快/慢充分时电价配置
+- `POST /api/trips/locations`：回填已逆地理编码的行程起终点中文短地名（供家人手机免高德 Key 直接共享）
+- `GET / POST /api/vehicle-profile(/sync)`：按 VIN 加密同步爱车外观配置与电池/油箱/油价参数
+- `GET /api/parked-drains?vin=...`：查询长时锁车静置待机与哨兵模式掉电统计记录（零坐标落库）
+- `GET /api/health-snapshots?vin=...`：查询按日摘录的四轮胎压与动力电池最低温度历史趋势快照（零坐标落库）
 
 ## 快速上传到 Hugging Face Space
 

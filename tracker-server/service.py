@@ -194,11 +194,15 @@ class TrackerService:
             "coord_system": points[0]["coord_system"] if points else "GCJ02",
         }
 
-    def get_charge_ledger(self, vin: Optional[str] = None, limit: int = 500) -> Dict[str, Any]:
+    def _resolve_vin(self, vin: Optional[str]) -> str:
         effective_vin = (vin or "").strip()
         if not effective_vin:
             session = self.db.load_session()
             effective_vin = session.selected_vin if session else ""
+        return effective_vin
+
+    def get_charge_ledger(self, vin: Optional[str] = None, limit: int = 2000) -> Dict[str, Any]:
+        effective_vin = self._resolve_vin(vin)
         if not effective_vin:
             return {"vin": "", "anchor": None, "cycles": [], "pricing": None}
         return self.db.get_charge_ledger(vin=effective_vin, max_cycles=limit)
@@ -209,12 +213,9 @@ class TrackerService:
         anchor: Optional[Dict[str, Any]] = None,
         cycles: Optional[List[Dict[str, Any]]] = None,
         pricing: Optional[Dict[str, Any]] = None,
-        limit: int = 500,
+        limit: int = 2000,
     ) -> Dict[str, Any]:
-        effective_vin = (vin or "").strip()
-        if not effective_vin:
-            session = self.db.load_session()
-            effective_vin = session.selected_vin if session else ""
+        effective_vin = self._resolve_vin(vin)
         if not effective_vin:
             raise ValueError("缺少车辆 VIN，且服务端尚未绑定默认车辆")
         return self.db.sync_charge_ledger(
@@ -224,3 +225,38 @@ class TrackerService:
             pricing=pricing,
             max_cycles=limit,
         )
+
+    def update_trip_locations(self, vin: Optional[str] = None, items: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        effective_vin = self._resolve_vin(vin)
+        updated = self.db.update_trip_locations(vin=effective_vin, items=items or [])
+        return {"ok": True, "updated": updated}
+
+    def get_vehicle_profile(self, vin: Optional[str] = None) -> Dict[str, Any]:
+        effective_vin = self._resolve_vin(vin)
+        if not effective_vin:
+            return {"vin": "", "profile": None}
+        return {"vin": effective_vin, "profile": self.db.get_vehicle_profile(vin=effective_vin)}
+
+    def sync_vehicle_profile(
+        self,
+        vin: Optional[str] = None,
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        effective_vin = self._resolve_vin(vin)
+        if not effective_vin:
+            raise ValueError("缺少车辆 VIN，且服务端尚未绑定默认车辆")
+        return self.db.sync_vehicle_profile(vin=effective_vin, profile=profile)
+
+    def list_parked_drains(self, vin: Optional[str] = None, limit: int = 100) -> Dict[str, Any]:
+        effective_vin = self._resolve_vin(vin)
+        if not effective_vin:
+            return {"vin": "", "items": [], "count": 0}
+        items = self.db.list_parked_drains(vin=effective_vin, limit=limit)
+        return {"vin": effective_vin, "items": items, "count": len(items)}
+
+    def list_health_snapshots(self, vin: Optional[str] = None, limit: int = 90) -> Dict[str, Any]:
+        effective_vin = self._resolve_vin(vin)
+        if not effective_vin:
+            return {"vin": "", "items": [], "count": 0}
+        items = self.db.list_health_snapshots(vin=effective_vin, limit=limit)
+        return {"vin": effective_vin, "items": items, "count": len(items)}

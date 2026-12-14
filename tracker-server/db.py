@@ -124,6 +124,8 @@ POSTGRES_DDL = [
     "CREATE INDEX IF NOT EXISTS idx_track_points_vin_ts ON track_points (vin, ts_ms ASC)",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS start_fuel_soc DOUBLE PRECISION",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS end_fuel_soc DOUBLE PRECISION",
+    "ALTER TABLE trips ADD COLUMN IF NOT EXISTS start_location TEXT",
+    "ALTER TABLE trips ADD COLUMN IF NOT EXISTS end_location TEXT",
     """
     CREATE TABLE IF NOT EXISTS charge_cycles (
         id BIGSERIAL PRIMARY KEY,
@@ -164,6 +166,46 @@ POSTGRES_DDL = [
         updated_at_ms BIGINT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS vehicle_profiles (
+        vin TEXT PRIMARY KEY,
+        profile_cipher TEXT NOT NULL,
+        updated_at_ms BIGINT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS parked_drain_logs (
+        id BIGSERIAL PRIMARY KEY,
+        vin TEXT NOT NULL,
+        start_time_ms BIGINT NOT NULL,
+        end_time_ms BIGINT NOT NULL,
+        duration_hours DOUBLE PRECISION NOT NULL,
+        start_soc DOUBLE PRECISION NOT NULL,
+        end_soc DOUBLE PRECISION NOT NULL,
+        soc_drop_pct DOUBLE PRECISION NOT NULL,
+        energy_kwh DOUBLE PRECISION NOT NULL,
+        sentry_active_ratio DOUBLE PRECISION NOT NULL DEFAULT 0,
+        min_battery_temp_c DOUBLE PRECISION,
+        odometer_km DOUBLE PRECISION,
+        created_at_ms BIGINT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_parked_drain_vin_start ON parked_drain_logs (vin, start_time_ms DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS vehicle_health_snapshots (
+        id BIGSERIAL PRIMARY KEY,
+        vin TEXT NOT NULL,
+        day_key TEXT NOT NULL,
+        ts_ms BIGINT NOT NULL,
+        lf_kpa DOUBLE PRECISION,
+        rf_kpa DOUBLE PRECISION,
+        lr_kpa DOUBLE PRECISION,
+        rr_kpa DOUBLE PRECISION,
+        min_battery_temp_c DOUBLE PRECISION,
+        odometer_km DOUBLE PRECISION
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_health_snap_vin_day ON vehicle_health_snapshots (vin, day_key)",
 ]
 
 SQLITE_DDL = [
@@ -199,6 +241,8 @@ SQLITE_DDL = [
         end_soc REAL,
         start_fuel_soc REAL,
         end_fuel_soc REAL,
+        start_location TEXT,
+        end_location TEXT,
         max_speed_kmh REAL NOT NULL DEFAULT 0,
         point_count INTEGER NOT NULL DEFAULT 0,
         created_at_ms INTEGER NOT NULL,
@@ -263,6 +307,46 @@ SQLITE_DDL = [
         updated_at_ms INTEGER NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS vehicle_profiles (
+        vin TEXT PRIMARY KEY,
+        profile_cipher TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS parked_drain_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vin TEXT NOT NULL,
+        start_time_ms INTEGER NOT NULL,
+        end_time_ms INTEGER NOT NULL,
+        duration_hours REAL NOT NULL,
+        start_soc REAL NOT NULL,
+        end_soc REAL NOT NULL,
+        soc_drop_pct REAL NOT NULL,
+        energy_kwh REAL NOT NULL,
+        sentry_active_ratio REAL NOT NULL DEFAULT 0,
+        min_battery_temp_c REAL,
+        odometer_km REAL,
+        created_at_ms INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_parked_drain_vin_start ON parked_drain_logs (vin, start_time_ms DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS vehicle_health_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vin TEXT NOT NULL,
+        day_key TEXT NOT NULL,
+        ts_ms INTEGER NOT NULL,
+        lf_kpa REAL,
+        rf_kpa REAL,
+        lr_kpa REAL,
+        rr_kpa REAL,
+        min_battery_temp_c REAL,
+        odometer_km REAL
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_health_snap_vin_day ON vehicle_health_snapshots (vin, day_key)",
 ]
 
 
@@ -271,6 +355,7 @@ class TrackerDatabase:
 
     PG_POOL_MAX_SIZE = 2
     PG_IDLE_CLOSE_SEC = 75.0
+    MAX_STORED_CHARGE_CYCLES = 2000
 
     def __init__(self, database_url: str, api_secret: str, pg_idle_close_sec: float = PG_IDLE_CLOSE_SEC):
         self.database_url = normalize_database_url(database_url)
@@ -279,6 +364,7 @@ class TrackerDatabase:
         self.cipher = SessionCipher(api_secret)
         self.is_sqlite = self.database_url.startswith("sqlite://")
         self._lock = threading.RLock()
+        self._write_lock = threading.RLock()
         self._pool_lock = threading.Lock()
         self._sqlite_conn: Optional[sqlite3.Connection] = None
         self._pg_pool: List[Tuple[Any, float]] = []
@@ -290,6 +376,7 @@ class TrackerDatabase:
         self._meta_cache: Dict[str, str] = {}
         self._active_trip_by_vin: Dict[str, Optional[Dict[str, Any]]] = {}
         self._last_point_by_trip_id: Dict[int, Optional[Dict[str, Any]]] = {}
+        self._profile_cap_by_vin: Dict[str, Optional[float]] = {}
 
         if self.is_sqlite:
             sqlite_path = self.database_url[len("sqlite:///") :] if self.database_url.startswith("sqlite:///") else ":memory:"
@@ -434,6 +521,10 @@ class TrackerDatabase:
                     cur.execute("ALTER TABLE trips ADD COLUMN start_fuel_soc REAL")
                 if "end_fuel_soc" not in cols:
                     cur.execute("ALTER TABLE trips ADD COLUMN end_fuel_soc REAL")
+                if "start_location" not in cols:
+                    cur.execute("ALTER TABLE trips ADD COLUMN start_location TEXT")
+                if "end_location" not in cols:
+                    cur.execute("ALTER TABLE trips ADD COLUMN end_location TEXT")
             cur.close()
 
         self._run_with_retry(_exec)
@@ -1335,7 +1426,10 @@ class TrackerDatabase:
                             + COALESCE(pg_total_relation_size(to_regclass('tracker_meta')), 0)
                             + COALESCE(pg_total_relation_size(to_regclass('charge_cycles')), 0)
                             + COALESCE(pg_total_relation_size(to_regclass('charge_anchors')), 0)
-                            + COALESCE(pg_total_relation_size(to_regclass('charge_price_configs')), 0) AS meta_bytes
+                            + COALESCE(pg_total_relation_size(to_regclass('charge_price_configs')), 0)
+                            + COALESCE(pg_total_relation_size(to_regclass('vehicle_profiles')), 0)
+                            + COALESCE(pg_total_relation_size(to_regclass('parked_drain_logs')), 0)
+                            + COALESCE(pg_total_relation_size(to_regclass('vehicle_health_snapshots')), 0) AS meta_bytes
                     """
                 )
                 sz_row = cur.fetchone() or {}
@@ -1569,26 +1663,40 @@ class TrackerDatabase:
 
     @staticmethod
     def _is_same_charge_cycle(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-        if abs(int(a["start_time_ms"]) - int(b["start_time_ms"])) <= 25 * 60_000:
-            return True
-        if abs(int(a["end_time_ms"]) - int(b["end_time_ms"])) <= 30 * 60_000:
-            return True
-        if bool(a.get("energy_estimated")) or bool(b.get("energy_estimated")):
-            overlap_time = (
-                int(a["start_time_ms"]) <= int(b["end_time_ms"]) + 2 * 3_600_000
-                and int(a["end_time_ms"]) >= int(b["start_time_ms"]) - 2 * 3_600_000
-            )
-            if overlap_time:
+        a_start, a_end = int(a["start_time_ms"]), max(int(a["start_time_ms"]), int(a["end_time_ms"]))
+        b_start, b_end = int(b["start_time_ms"]), max(int(b["start_time_ms"]), int(b["end_time_ms"]))
+        a_est = bool(a.get("energy_estimated"))
+        b_est = bool(b.get("energy_estimated"))
+        if (not a_est) and (not b_est):
+            # 两条均为官方精确记录：
+            # 1) 同笔记录重复上报；
+            # 2) 单充电口物理约束：时间区间包含包裹（如充后里程合并整单包裹跳枪子分片）或正向重叠 >= 10 分钟；
+            # 相隔不重叠的跳枪两段分片（如 22:00-23:00 与 23:15-06:00）overlap < 0 且互不包含，保持独立不误合。
+            if abs(a_start - b_start) <= 5 * 60_000 and abs(a_end - b_end) <= 10 * 60_000:
                 return True
-            a_odo = a.get("anchor_odometer_km")
-            b_odo = b.get("anchor_odometer_km")
-            if (
-                a_odo is not None
-                and b_odo is not None
-                and abs(float(a_odo) - float(b_odo)) <= 0.5
-                and abs(int(a["end_time_ms"]) - int(b["end_time_ms"])) <= 24 * 3_600_000
-            ):
+            a_contains_b = a_start <= b_start + 5 * 60_000 and a_end >= b_end - 5 * 60_000
+            b_contains_a = b_start <= a_start + 5 * 60_000 and b_end >= a_end - 5 * 60_000
+            if a_contains_b or b_contains_a:
                 return True
+            overlap_ms = min(a_end, b_end) - max(a_start, b_start)
+            return overlap_ms >= 10 * 60_000
+
+        if abs(a_start - b_start) <= 25 * 60_000:
+            return True
+        if abs(a_end - b_end) <= 30 * 60_000:
+            return True
+        overlap_time = a_start <= b_end + 2 * 3_600_000 and a_end >= b_start - 2 * 3_600_000
+        if overlap_time:
+            return True
+        a_odo = a.get("anchor_odometer_km")
+        b_odo = b.get("anchor_odometer_km")
+        if (
+            a_odo is not None
+            and b_odo is not None
+            and abs(float(a_odo) - float(b_odo)) <= 0.5
+            and abs(a_end - b_end) <= 24 * 3_600_000
+        ):
+            return True
         return False
 
     @staticmethod
@@ -1608,6 +1716,12 @@ class TrackerDatabase:
             is_fast = bool(old["is_fast_charge"])
             energy_kwh = float(old["energy_kwh"])
             energy_estimated = False
+        elif old_exact and inc_exact:
+            start_ms = min(int(old["start_time_ms"]), int(inc["start_time_ms"]))
+            end_ms = max(start_ms, int(old["end_time_ms"]), int(inc["end_time_ms"]))
+            energy_kwh = max(float(old["energy_kwh"]), float(inc["energy_kwh"]))
+            is_fast = bool(inc["is_fast_charge"]) if float(inc["energy_kwh"]) >= float(old["energy_kwh"]) else bool(old["is_fast_charge"])
+            energy_estimated = False
         else:
             if abs(int(old["start_time_ms"]) - int(inc["start_time_ms"])) <= 60 * 60_000:
                 start_ms = min(int(old["start_time_ms"]), int(inc["start_time_ms"]))
@@ -1615,8 +1729,8 @@ class TrackerDatabase:
                 start_ms = int(inc["start_time_ms"]) if int(inc["end_time_ms"]) >= int(old["end_time_ms"]) else int(old["start_time_ms"])
             end_ms = max(start_ms, int(old["end_time_ms"]), int(inc["end_time_ms"]))
             energy_kwh = max(float(old["energy_kwh"]), float(inc["energy_kwh"]))
-            is_fast = bool(inc["is_fast_charge"] or old["is_fast_charge"]) if (not old_exact and not inc_exact) else bool(inc["is_fast_charge"])
-            energy_estimated = not (old_exact or inc_exact)
+            is_fast = bool(inc["is_fast_charge"] or old["is_fast_charge"])
+            energy_estimated = True
 
         if not energy_estimated:
             is_in_progress = False
@@ -1793,11 +1907,11 @@ class TrackerDatabase:
             "is_in_progress": bool(d.get("is_in_progress", 0)),
         }
 
-    def get_charge_ledger(self, vin: str, max_cycles: int = 500) -> Dict[str, Any]:
+    def get_charge_ledger(self, vin: str, max_cycles: int = 2000) -> Dict[str, Any]:
         clean_vin = (vin or "").strip()
         if not clean_vin:
             return {"vin": "", "anchor": None, "cycles": [], "pricing": None}
-        safe_limit = max(1, min(int(max_cycles), 500))
+        safe_limit = max(1, min(int(max_cycles), self.MAX_STORED_CHARGE_CYCLES))
 
         def _exec(conn: Any) -> Dict[str, Any]:
             cur = conn.cursor()
@@ -1843,12 +1957,13 @@ class TrackerDatabase:
         anchor: Optional[Dict[str, Any]] = None,
         cycles: Optional[List[Dict[str, Any]]] = None,
         pricing: Optional[Dict[str, Any]] = None,
-        max_cycles: int = 500,
+        max_cycles: int = 2000,
     ) -> Dict[str, Any]:
         clean_vin = (vin or "").strip()
         if not clean_vin:
             raise ValueError("vin 不能为空")
-        safe_limit = max(1, min(int(max_cycles), 500))
+        response_limit = max(1, min(int(max_cycles), self.MAX_STORED_CHARGE_CYCLES))
+        storage_cap = self.MAX_STORED_CHARGE_CYCLES
 
         clean_anchor = self._sanitize_charge_anchor(clean_vin, anchor) if isinstance(anchor, dict) else None
         clean_cycles = (
@@ -1896,26 +2011,29 @@ class TrackerDatabase:
                     if merged != working[primary_idx] or len(matching_indices) > 1:
                         working[primary_idx] = merged
                         for dup_idx in reversed(matching_indices[1:]):
-                            if working[dup_idx].get("energy_estimated", False) or len(matching_indices) > 1:
-                                working.pop(dup_idx)
+                            working.pop(dup_idx)
                         cycles_changed = True
 
             if working:
                 working.sort(key=lambda x: int(x["start_time_ms"]))
-                if len(working) > safe_limit:
-                    working = working[-safe_limit:]
+                if len(working) > storage_cap:
+                    working = working[-storage_cap:]
                     cycles_changed = True
 
-                for idx in range(len(working)):
+                # 仅在有效补能（>= 1.5 kWh）之间封账充后里程，防止 < 1.5 kWh 的短暂补电打断相邻有效周期的里程差
+                effective_indices = [
+                    idx for idx, c in enumerate(working) if float(c.get("energy_kwh") or 0.0) >= 1.5
+                ]
+                for pos, idx in enumerate(effective_indices):
                     cur_c = working[idx]
-                    is_last = idx == len(working) - 1
-                    if is_last:
+                    is_last_effective = pos == len(effective_indices) - 1
+                    if is_last_effective:
                         if cur_c.get("settled_driven_km") is not None:
                             cur_c = {**cur_c, "settled_driven_km": None}
                             working[idx] = cur_c
                             cycles_changed = True
                     else:
-                        nxt_c = working[idx + 1]
+                        nxt_c = working[effective_indices[pos + 1]]
                         cur_odo = cur_c.get("anchor_odometer_km")
                         nxt_odo = nxt_c.get("anchor_odometer_km")
                         sealed = cur_c.get("settled_driven_km")
@@ -1960,21 +2078,23 @@ class TrackerDatabase:
                     )
 
             merged_anchor = self._merge_charge_anchor(stored_anchor, clean_anchor)
-            if working:
-                latest_c = working[-1]
-                if latest_c.get("anchor_odometer_km") is not None:
-                    derived_anchor = {
-                        "vin": clean_vin,
-                        "anchor_mileage_km": float(latest_c["anchor_odometer_km"]),
-                        "charge_start_ms": int(latest_c["start_time_ms"]),
-                        "charge_end_ms": int(latest_c["end_time_ms"]),
-                        "start_soc": latest_c.get("start_soc"),
-                        "charged_to_soc": latest_c.get("end_soc"),
-                        "charged_energy_kwh": float(latest_c["energy_kwh"]),
-                        "is_approximate": False,
-                        "is_in_progress": bool(latest_c.get("is_in_progress", False)),
-                    }
-                    merged_anchor = self._merge_charge_anchor(merged_anchor, derived_anchor)
+            effective_latest = next(
+                (c for c in reversed(working) if float(c.get("energy_kwh") or 0.0) >= 1.5 and c.get("anchor_odometer_km") is not None),
+                None,
+            )
+            if effective_latest is not None:
+                derived_anchor = {
+                    "vin": clean_vin,
+                    "anchor_mileage_km": float(effective_latest["anchor_odometer_km"]),
+                    "charge_start_ms": int(effective_latest["start_time_ms"]),
+                    "charge_end_ms": int(effective_latest["end_time_ms"]),
+                    "start_soc": effective_latest.get("start_soc"),
+                    "charged_to_soc": effective_latest.get("end_soc"),
+                    "charged_energy_kwh": float(effective_latest["energy_kwh"]),
+                    "is_approximate": False,
+                    "is_in_progress": bool(effective_latest.get("is_in_progress", False)),
+                }
+                merged_anchor = self._merge_charge_anchor(merged_anchor, derived_anchor)
 
             if merged_anchor is not None and merged_anchor != stored_anchor:
                 cur.execute(
@@ -2042,12 +2162,532 @@ class TrackerDatabase:
                 final_pricing = clean_pricing
 
             cur.close()
-            cycles_desc = list(reversed(working))
+            cycles_desc = list(reversed(working))[:response_limit]
             return {
                 "vin": clean_vin,
                 "anchor": merged_anchor,
                 "cycles": cycles_desc,
                 "pricing": final_pricing,
             }
+
+        with self._write_lock:
+            return self._run_with_retry(_exec)
+
+    # ------------------------------------------------------------ 行程地名共享、爱车档案、驻车掉电与每日胎压/温控快照
+
+    def update_trip_locations(self, vin: str, items: List[Dict[str, Any]]) -> int:
+        """批量回填已解析的起终点短地名（供家人手机免配高德 Key 直接共享显示）。"""
+        clean_vin = (vin or "").strip()
+        if not isinstance(items, list) or not items:
+            return 0
+        ts_now = now_ms()
+
+        def _clean_loc(val: Any) -> Optional[str]:
+            if val is None or isinstance(val, bool):
+                return None
+            txt = str(val).strip()
+            return txt[:80] if txt else None
+
+        prepared: List[Tuple[int, Optional[str], Optional[str], bool]] = []
+        for raw in items[:100]:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                tid = int(raw.get("trip_id") if raw.get("trip_id") is not None else (raw.get("tripId") or 0))
+            except (TypeError, ValueError):
+                continue
+            if tid <= 0:
+                continue
+            s_loc = _clean_loc(raw.get("start_location") if raw.get("start_location") is not None else raw.get("startLocation"))
+            e_loc = _clean_loc(raw.get("end_location") if raw.get("end_location") is not None else raw.get("endLocation"))
+            if s_loc is None and e_loc is None:
+                continue
+            overwrite = bool(raw.get("overwrite", False))
+            prepared.append((tid, s_loc, e_loc, overwrite))
+
+        if not prepared:
+            return 0
+
+        def _exec(conn: Any) -> int:
+            cur = conn.cursor()
+            updated_count = 0
+            for tid, s_loc, e_loc, overwrite in prepared:
+                set_clauses: List[str] = []
+                set_params: List[Any] = []
+                where_missing_clauses: List[str] = []
+
+                if s_loc is not None:
+                    if overwrite:
+                        set_clauses.append("start_location = %s")
+                        set_params.append(s_loc)
+                    else:
+                        set_clauses.append("start_location = COALESCE(NULLIF(start_location, ''), %s)")
+                        set_params.append(s_loc)
+                        where_missing_clauses.append("(start_location IS NULL OR start_location = '')")
+                if e_loc is not None:
+                    if overwrite:
+                        set_clauses.append("end_location = %s")
+                        set_params.append(e_loc)
+                    else:
+                        set_clauses.append("end_location = COALESCE(NULLIF(end_location, ''), %s)")
+                        set_params.append(e_loc)
+                        where_missing_clauses.append("(end_location IS NULL OR end_location = '')")
+
+                if not set_clauses:
+                    continue
+
+                set_clauses.append("updated_at_ms = %s")
+                set_params.append(ts_now)
+
+                where_clauses = ["id = %s"]
+                where_params: List[Any] = [tid]
+                if not overwrite and where_missing_clauses:
+                    where_clauses.append("(" + " OR ".join(where_missing_clauses) + ")")
+                if clean_vin:
+                    where_clauses.append("vin = %s")
+                    where_params.append(clean_vin)
+
+                sql = f"UPDATE trips SET {', '.join(set_clauses)} WHERE {' AND '.join(where_clauses)}"
+                cur.execute(self._sql(sql), tuple(set_params + where_params))
+                if cur.rowcount > 0:
+                    updated_count += 1
+            cur.close()
+            return updated_count
+
+        updated = self._run_with_retry(_exec)
+        if updated > 0 and clean_vin:
+            with self._lock:
+                cached = self._active_trip_by_vin.get(clean_vin)
+                if cached is not None:
+                    for tid, s_loc, e_loc, overwrite in prepared:
+                        if int(cached.get("id") or 0) == tid:
+                            patched = dict(cached)
+                            if s_loc and (overwrite or not patched.get("start_location")):
+                                patched["start_location"] = s_loc
+                            if e_loc and (overwrite or not patched.get("end_location")):
+                                patched["end_location"] = e_loc
+                            self._active_trip_by_vin[clean_vin] = patched
+        return updated
+
+    @classmethod
+    def _sanitize_vehicle_profile(cls, raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not isinstance(raw, dict):
+            return None
+        try:
+            updated_at_ms = int(
+                raw.get("updated_at_ms") if raw.get("updated_at_ms") is not None else (raw.get("updatedAtMs") or 0)
+            )
+        except (TypeError, ValueError):
+            return None
+        if updated_at_ms <= 0:
+            return None
+
+        def _s(key_snake: str, key_camel: str, max_len: int = 48) -> str:
+            val = raw.get(key_snake) if raw.get(key_snake) is not None else raw.get(key_camel)
+            if val is None or isinstance(val, bool):
+                return ""
+            return str(val).strip()[:max_len]
+
+        power_raw = _s("power_type", "powerType", 24).lower()
+        power_type = power_raw if power_raw in ("pure_electric", "range_extender") else ""
+
+        battery_cap = cls._clean_opt_float(
+            raw.get("battery_capacity_kwh") if raw.get("battery_capacity_kwh") is not None else raw.get("batteryCapacityKwh"),
+            10.0,
+            200.0,
+        )
+        fuel_tank = cls._clean_opt_float(
+            raw.get("fuel_tank_liters") if raw.get("fuel_tank_liters") is not None else raw.get("fuelTankLiters"),
+            10.0,
+            120.0,
+        )
+        fuel_price = cls._clean_opt_float(
+            raw.get("fuel_price") if raw.get("fuel_price") is not None else raw.get("fuelPrice"),
+            3.0,
+            20.0,
+        )
+        nick_explicit_raw = (
+            raw.get("nickname_explicit")
+            if raw.get("nickname_explicit") is not None
+            else raw.get("nicknameExplicit", False)
+        )
+        return {
+            "updated_at_ms": updated_at_ms,
+            "model_year": _s("model_year", "modelYear", 24),
+            "power_type": power_type,
+            "model": _s("model", "model", 32),
+            "color": _s("color", "color", 32),
+            "nickname": _s("nickname", "nickname", 32),
+            "nickname_explicit": bool(int(nick_explicit_raw) if isinstance(nick_explicit_raw, (int, float)) else nick_explicit_raw),
+            "battery_capacity_kwh": round(battery_cap, 2) if battery_cap is not None else None,
+            "fuel_tank_liters": round(fuel_tank, 1) if fuel_tank is not None else None,
+            "fuel_price": round(fuel_price, 2) if fuel_price is not None else None,
+        }
+
+    def get_vehicle_profile(self, vin: str) -> Optional[Dict[str, Any]]:
+        clean_vin = (vin or "").strip()
+        if not clean_vin:
+            return None
+
+        def _exec(conn: Any) -> Optional[Dict[str, Any]]:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql("SELECT profile_cipher FROM vehicle_profiles WHERE vin = %s"),
+                (clean_vin,),
+            )
+            row = cur.fetchone()
+            cur.close()
+            if not row:
+                return None
+            try:
+                return self.cipher.decrypt_json(str(row["profile_cipher"]))
+            except Exception:
+                return None
+
+        return self._run_with_retry(_exec)
+
+    def get_cached_battery_capacity_kwh(self, vin: str) -> Optional[float]:
+        """读取用户已同步的精准电池容量（带写穿透内存缓存，仅在确实需要落盘计算度数时按需查询一次）。"""
+        clean_vin = (vin or "").strip()
+        if not clean_vin:
+            return None
+        with self._lock:
+            if clean_vin in self._profile_cap_by_vin:
+                return self._profile_cap_by_vin[clean_vin]
+        prof = self.get_vehicle_profile(clean_vin)
+        cap = (
+            float(prof["battery_capacity_kwh"])
+            if (isinstance(prof, dict) and prof.get("battery_capacity_kwh") is not None)
+            else None
+        )
+        with self._lock:
+            self._profile_cap_by_vin[clean_vin] = cap
+        return cap
+
+    def sync_vehicle_profile(self, vin: str, profile: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        clean_vin = (vin or "").strip()
+        if not clean_vin:
+            raise ValueError("vin 不能为空")
+        clean_inc = self._sanitize_vehicle_profile(profile) if isinstance(profile, dict) else None
+
+        def _exec(conn: Any) -> Dict[str, Any]:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql("SELECT profile_cipher, updated_at_ms FROM vehicle_profiles WHERE vin = %s"),
+                (clean_vin,),
+            )
+            row = cur.fetchone()
+            stored: Optional[Dict[str, Any]] = None
+            stored_ts = int(row["updated_at_ms"] or 0) if row else 0
+            if row:
+                try:
+                    stored = self.cipher.decrypt_json(str(row["profile_cipher"]))
+                except Exception:
+                    stored = None
+                    stored_ts = 0
+
+            final_profile = stored
+            if clean_inc is not None and int(clean_inc["updated_at_ms"]) > stored_ts:
+                # 若新提交的某项外观/能耗字段为空而旧档案已有值，平滑继承非空字段；
+                # 仅当客户端显式标明 nickname_explicit=True 时才允许用 "" 清空云端已有昵称，防止新手机确认动力类型时误清空车主昵称
+                merged_profile = dict(clean_inc)
+                if stored is not None:
+                    for opt_key in ("model_year", "power_type", "model", "color", "battery_capacity_kwh", "fuel_tank_liters", "fuel_price"):
+                        if not merged_profile.get(opt_key) and stored.get(opt_key):
+                            merged_profile[opt_key] = stored[opt_key]
+                    if (not merged_profile.get("nickname")) and (not merged_profile.get("nickname_explicit")) and stored.get("nickname"):
+                        merged_profile["nickname"] = stored["nickname"]
+                cipher_text = self.cipher.encrypt_json(merged_profile)
+                cur.execute(
+                    self._sql(
+                        """
+                        INSERT INTO vehicle_profiles (vin, profile_cipher, updated_at_ms)
+                        VALUES (%s, %s, %s)
+                        ON CONFLICT (vin) DO UPDATE SET
+                            profile_cipher = EXCLUDED.profile_cipher,
+                            updated_at_ms = EXCLUDED.updated_at_ms
+                        """
+                    ),
+                    (clean_vin, cipher_text, int(merged_profile["updated_at_ms"])),
+                )
+                final_profile = merged_profile
+
+            cur.close()
+            return {"vin": clean_vin, "profile": final_profile}
+
+        with self._write_lock:
+            result = self._run_with_retry(_exec)
+        prof_res = result.get("profile")
+        if isinstance(prof_res, dict):
+            with self._lock:
+                self._profile_cap_by_vin[clean_vin] = (
+                    float(prof_res["battery_capacity_kwh"])
+                    if prof_res.get("battery_capacity_kwh") is not None
+                    else None
+                )
+        return result
+
+    def record_parked_drain(
+        self,
+        vin: str,
+        start_time_ms: int,
+        end_time_ms: int,
+        start_soc: float,
+        end_soc: float,
+        energy_kwh: float,
+        sentry_active_ratio: float = 0.0,
+        min_battery_temp_c: Optional[float] = None,
+        odometer_km: Optional[float] = None,
+        max_logs: int = 200,
+    ) -> Optional[int]:
+        """落盘单次有效驻车待机掉电记录（零经纬度坐标，按 start_time_ms 幂等防重）。"""
+        clean_vin = (vin or "").strip()
+        if not clean_vin or end_time_ms <= start_time_ms:
+            return None
+        dur_h = round((end_time_ms - start_time_ms) / 3_600_000.0, 2)
+        soc_drop = round(float(start_soc) - float(end_soc), 1)
+        if dur_h < 1.0 or soc_drop < 0.5 or energy_kwh <= 0.0:
+            return None
+        ratio = round(max(0.0, min(1.0, float(sentry_active_ratio))), 2)
+        ts_now = now_ms()
+
+        def _exec(conn: Any) -> int:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql(
+                    """
+                    SELECT id FROM parked_drain_logs
+                    WHERE vin = %s AND ABS(start_time_ms - %s) <= 600000
+                    LIMIT 1
+                    """
+                ),
+                (clean_vin, int(start_time_ms)),
+            )
+            existing = cur.fetchone()
+            if existing:
+                row_id = int(existing["id"])
+                cur.execute(
+                    self._sql(
+                        """
+                        UPDATE parked_drain_logs SET
+                            end_time_ms = %s,
+                            duration_hours = %s,
+                            start_soc = %s,
+                            end_soc = %s,
+                            soc_drop_pct = %s,
+                            energy_kwh = %s,
+                            sentry_active_ratio = %s,
+                            min_battery_temp_c = COALESCE(%s, min_battery_temp_c),
+                            odometer_km = COALESCE(%s, odometer_km)
+                        WHERE id = %s
+                        """
+                    ),
+                    (
+                        int(end_time_ms),
+                        dur_h,
+                        round(float(start_soc), 1),
+                        round(float(end_soc), 1),
+                        soc_drop,
+                        round(float(energy_kwh), 2),
+                        ratio,
+                        min_battery_temp_c,
+                        odometer_km,
+                        row_id,
+                    ),
+                )
+            else:
+                if self.is_sqlite:
+                    cur.execute(
+                        """
+                        INSERT INTO parked_drain_logs (
+                            vin, start_time_ms, end_time_ms, duration_hours,
+                            start_soc, end_soc, soc_drop_pct, energy_kwh,
+                            sentry_active_ratio, min_battery_temp_c, odometer_km, created_at_ms
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            clean_vin,
+                            int(start_time_ms),
+                            int(end_time_ms),
+                            dur_h,
+                            round(float(start_soc), 1),
+                            round(float(end_soc), 1),
+                            soc_drop,
+                            round(float(energy_kwh), 2),
+                            ratio,
+                            min_battery_temp_c,
+                            odometer_km,
+                            ts_now,
+                        ),
+                    )
+                    row_id = int(cur.lastrowid)
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO parked_drain_logs (
+                            vin, start_time_ms, end_time_ms, duration_hours,
+                            start_soc, end_soc, soc_drop_pct, energy_kwh,
+                            sentry_active_ratio, min_battery_temp_c, odometer_km, created_at_ms
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        RETURNING id
+                        """,
+                        (
+                            clean_vin,
+                            int(start_time_ms),
+                            int(end_time_ms),
+                            dur_h,
+                            round(float(start_soc), 1),
+                            round(float(end_soc), 1),
+                            soc_drop,
+                            round(float(energy_kwh), 2),
+                            ratio,
+                            min_battery_temp_c,
+                            odometer_km,
+                            ts_now,
+                        ),
+                    )
+                    row_id = int(cur.fetchone()["id"])
+
+                # 滚动保留最近 max_logs 条
+                cur.execute(
+                    self._sql(
+                        """
+                        DELETE FROM parked_drain_logs
+                        WHERE vin = %s AND id NOT IN (
+                            SELECT id FROM parked_drain_logs
+                            WHERE vin = %s
+                            ORDER BY start_time_ms DESC
+                            LIMIT %s
+                        )
+                        """
+                    ),
+                    (clean_vin, clean_vin, max(10, int(max_logs))),
+                )
+            cur.close()
+            return row_id
+
+        with self._write_lock:
+            return self._run_with_retry(_exec)
+
+    def list_parked_drains(self, vin: str, limit: int = 100) -> List[Dict[str, Any]]:
+        clean_vin = (vin or "").strip()
+        if not clean_vin:
+            return []
+        safe_limit = max(1, min(int(limit), 200))
+
+        def _exec(conn: Any) -> List[Dict[str, Any]]:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql(
+                    """
+                    SELECT * FROM parked_drain_logs
+                    WHERE vin = %s
+                    ORDER BY start_time_ms DESC
+                    LIMIT %s
+                    """
+                ),
+                (clean_vin, safe_limit),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+            cur.close()
+            return rows
+
+        return self._run_with_retry(_exec)
+
+    def upsert_health_snapshot(
+        self,
+        vin: str,
+        day_key: str,
+        ts_ms: int,
+        lf_kpa: Optional[float] = None,
+        rf_kpa: Optional[float] = None,
+        lr_kpa: Optional[float] = None,
+        rr_kpa: Optional[float] = None,
+        min_battery_temp_c: Optional[float] = None,
+        odometer_km: Optional[float] = None,
+        max_days: int = 120,
+    ) -> None:
+        """按自然日（YYYY-MM-DD）幂等写入或更新单条四轮胎压与电池最低温度快照（零坐标落库）。"""
+        clean_vin = (vin or "").strip()
+        clean_day = (day_key or "").strip()[:10]
+        if not clean_vin or not re.match(r"^\d{4}-\d{2}-\d{2}$", clean_day):
+            return
+        has_any_tire = any(v is not None for v in (lf_kpa, rf_kpa, lr_kpa, rr_kpa))
+        if not has_any_tire and min_battery_temp_c is None:
+            return
+
+        def _exec(conn: Any) -> None:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql(
+                    """
+                    INSERT INTO vehicle_health_snapshots (
+                        vin, day_key, ts_ms, lf_kpa, rf_kpa, lr_kpa, rr_kpa,
+                        min_battery_temp_c, odometer_km
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (vin, day_key) DO UPDATE SET
+                        ts_ms = EXCLUDED.ts_ms,
+                        lf_kpa = COALESCE(EXCLUDED.lf_kpa, vehicle_health_snapshots.lf_kpa),
+                        rf_kpa = COALESCE(EXCLUDED.rf_kpa, vehicle_health_snapshots.rf_kpa),
+                        lr_kpa = COALESCE(EXCLUDED.lr_kpa, vehicle_health_snapshots.lr_kpa),
+                        rr_kpa = COALESCE(EXCLUDED.rr_kpa, vehicle_health_snapshots.rr_kpa),
+                        min_battery_temp_c = COALESCE(EXCLUDED.min_battery_temp_c, vehicle_health_snapshots.min_battery_temp_c),
+                        odometer_km = COALESCE(EXCLUDED.odometer_km, vehicle_health_snapshots.odometer_km)
+                    """
+                ),
+                (
+                    clean_vin,
+                    clean_day,
+                    int(ts_ms),
+                    lf_kpa,
+                    rf_kpa,
+                    lr_kpa,
+                    rr_kpa,
+                    min_battery_temp_c,
+                    odometer_km,
+                ),
+            )
+            cur.execute(
+                self._sql(
+                    """
+                    DELETE FROM vehicle_health_snapshots
+                    WHERE vin = %s AND day_key NOT IN (
+                        SELECT day_key FROM vehicle_health_snapshots
+                        WHERE vin = %s
+                        ORDER BY day_key DESC
+                        LIMIT %s
+                    )
+                    """
+                ),
+                (clean_vin, clean_vin, max(15, int(max_days))),
+            )
+            cur.close()
+
+        with self._write_lock:
+            self._run_with_retry(_exec)
+
+    def list_health_snapshots(self, vin: str, limit: int = 90) -> List[Dict[str, Any]]:
+        clean_vin = (vin or "").strip()
+        if not clean_vin:
+            return []
+        safe_limit = max(1, min(int(limit), 120))
+
+        def _exec(conn: Any) -> List[Dict[str, Any]]:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql(
+                    """
+                    SELECT day_key, ts_ms, lf_kpa, rf_kpa, lr_kpa, rr_kpa, min_battery_temp_c, odometer_km
+                    FROM vehicle_health_snapshots
+                    WHERE vin = %s
+                    ORDER BY day_key DESC
+                    LIMIT %s
+                    """
+                ),
+                (clean_vin, safe_limit),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+            cur.close()
+            return rows
 
         return self._run_with_retry(_exec)

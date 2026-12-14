@@ -246,6 +246,53 @@ def estimate_battery_capacity_kwh(car_type: str = "", has_fuel: bool = False) ->
     return 28.4 if is_reev else 67.7
 
 
+def _parse_sentry_mode(value: Any) -> Optional[bool]:
+    """严格对齐 WidgetSentryMapper.state：仅接受 0/1 或 true/false，拒绝 2/255 等 CAN 未初始化哨兵值。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        if float(value) == 0.0:
+            return False
+        if float(value) == 1.0:
+            return True
+        return None
+    if isinstance(value, str):
+        txt = value.strip().lower()
+        if txt in ("0", "false"):
+            return False
+        if txt in ("1", "true"):
+            return True
+    return None
+
+
+def _parse_tire_pressure_kpa(value: Any) -> Optional[float]:
+    """将已验证四轮胎压信号（2646/2653/2660/2667）统一归一化为 kPa（有效物理范围 80~450 kPa）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    txt = str(value).strip()
+    if not txt or txt == "--":
+        return None
+    lower = txt.lower().replace("kpa", "").replace("bar", "").strip()
+    num = _to_float(lower)
+    if num is None:
+        return None
+    if 0.5 <= num <= 10.0:
+        num = num * 100.0
+    if 80.0 <= num <= 450.0:
+        return round(num, 1)
+    return None
+
+
+def _parse_battery_temp_c(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    txt = str(value).strip().replace("°C", "").replace("℃", "").replace("C", "").strip()
+    num = _to_float(txt)
+    if num is not None and -50.0 <= num <= 85.0:
+        return round(num, 1)
+    return None
+
+
 @dataclass
 class OldAuth:
     account_id: str
@@ -414,6 +461,12 @@ class TelemetrySample:
     charge_state: Optional[int] = None
     is_fast_charge: Optional[bool] = None
     car_type: str = ""
+    sentry_mode: Optional[bool] = None
+    lf_pressure_kpa: Optional[float] = None
+    rf_pressure_kpa: Optional[float] = None
+    lr_pressure_kpa: Optional[float] = None
+    rr_pressure_kpa: Optional[float] = None
+    min_battery_temp_c: Optional[float] = None
 
 
 def _find_object(root: Any, predicate: Callable[[Dict[str, Any]], bool]) -> Optional[Dict[str, Any]]:
@@ -559,6 +612,25 @@ def parse_telemetry(
     else:
         is_fast_charge = None
 
+    sentry_mode = _parse_sentry_mode(
+        signal_map.get("3636") if signal_map.get("3636") is not None else signal_map.get("sentryMode")
+    )
+    lf_pressure_kpa = _parse_tire_pressure_kpa(
+        signal_map.get("2646") if signal_map.get("2646") is not None else signal_map.get("leftFrontTirePressure")
+    )
+    rf_pressure_kpa = _parse_tire_pressure_kpa(
+        signal_map.get("2653") if signal_map.get("2653") is not None else signal_map.get("rightFrontTirePressure")
+    )
+    lr_pressure_kpa = _parse_tire_pressure_kpa(
+        signal_map.get("2660") if signal_map.get("2660") is not None else signal_map.get("leftRearTirePressure")
+    )
+    rr_pressure_kpa = _parse_tire_pressure_kpa(
+        signal_map.get("2667") if signal_map.get("2667") is not None else signal_map.get("rightRearTirePressure")
+    )
+    min_battery_temp_c = _parse_battery_temp_c(
+        signal_map.get("1182") if signal_map.get("1182") is not None else signal_map.get("minBatteryTemp")
+    )
+
     has_positive_speed = speed_kmh is not None and speed_kmh > 0.0
     in_driving_gear = gear in DRIVING_GEARS
     is_driving = has_positive_speed or in_driving_gear
@@ -580,6 +652,12 @@ def parse_telemetry(
         charge_state=charge_state,
         is_fast_charge=is_fast_charge,
         car_type=car_type,
+        sentry_mode=sentry_mode,
+        lf_pressure_kpa=lf_pressure_kpa,
+        rf_pressure_kpa=rf_pressure_kpa,
+        lr_pressure_kpa=lr_pressure_kpa,
+        rr_pressure_kpa=rr_pressure_kpa,
+        min_battery_temp_c=min_battery_temp_c,
     )
 
 

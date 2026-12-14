@@ -147,6 +147,8 @@ class TripSegmentProcessor:
         self._parked_end_ts_by_vin: Dict[str, int] = {}
         self._gps_dist_by_trip_id: Dict[int, float] = {}
         self._charge_watch_by_vin: Dict[str, Dict[str, Any]] = {}
+        self._parked_watch_by_vin: Dict[str, Dict[str, Any]] = {}
+        self._last_health_snap_by_vin: Dict[str, Tuple[str, bool, bool]] = {}
         self._boost_until_ms: int = 0
 
     def activate_boost(self, duration_sec: Optional[int] = None, now_epoch_ms: Optional[int] = None) -> int:
@@ -492,6 +494,8 @@ class TripSegmentProcessor:
                     next_interval = resolve_parked_interval_sec(sample.received_at_ms, self.config)
 
         self._observe_charge_sample(sample, prev_sample, effective_driving)
+        self._observe_parked_drain(sample, effective_driving, active_trip_present=(action in ("trip_started", "point_recorded", "driving_dedup", "driving_invalid_coord", "park_cooldown")))
+        self._observe_daily_health_snapshot(sample, effective_driving)
         self._last_sample_by_vin[vin] = sample
         return {
             "action": action,
@@ -527,10 +531,16 @@ class TripSegmentProcessor:
         event_ts = sample.received_at_ms if sample.received_at_ms > 0 else sample.ts_ms
         is_charging_or_completed = (not effective_driving) and (sample.charge_state in (1, 2))
 
+        def _resolve_battery_cap() -> float:
+            custom_cap = self.db.get_cached_battery_capacity_kwh(vin)
+            if custom_cap is not None and 10.0 <= custom_cap <= 200.0:
+                return custom_cap
+            return estimate_battery_capacity_kwh(sample.car_type, has_fuel=(sample.fuel_soc is not None))
+
         def _estimate_kwh(soc_gain: float, is_fast: bool) -> float:
             if soc_gain <= 0.0:
                 return 0.0
-            cap = estimate_battery_capacity_kwh(sample.car_type, has_fuel=(sample.fuel_soc is not None))
+            cap = _resolve_battery_cap()
             eff = 0.94 if is_fast else 0.92
             return round(((soc_gain / 100.0) * cap) / eff, 2)
 
@@ -701,6 +711,186 @@ class TripSegmentProcessor:
                 else None
             )
             self.db.sync_charge_ledger(vin=vin, anchor=anchor_payload, cycles=cycle_list)
+
+    def _observe_parked_drain(
+        self,
+        sample: TelemetrySample,
+        effective_driving: bool,
+        active_trip_present: bool,
+    ) -> None:
+        """纯内存跟踪锁车静置区间，仅在下次发车/插枪/离线补能前或超 24 小时显著掉电时结算落库（普通驻车 0 数据库连接、零坐标）。"""
+        vin = sample.vin
+        event_ts = sample.received_at_ms if sample.received_at_ms > 0 else sample.ts_ms
+        watch = self._parked_watch_by_vin.get(vin)
+
+        def _new_watch() -> Dict[str, Any]:
+            return {
+                "start_ts_ms": event_ts,
+                "last_ts_ms": event_ts,
+                "last_flushed_ms": event_ts,
+                "start_soc": sample.soc,
+                "last_soc": sample.soc,
+                "odometer_km": sample.mileage_km,
+                "sentry_on_ms": 0,
+                "sentry_total_ms": 0,
+                "last_sentry_state": sample.sentry_mode,
+                "last_sentry_ts_ms": event_ts if sample.sentry_mode is not None else 0,
+                "sentry_samples_total": 1 if sample.sentry_mode is not None else 0,
+                "sentry_samples_on": 1 if sample.sentry_mode is True else 0,
+                "min_temp_c": sample.min_battery_temp_c,
+            }
+
+        def _accumulate_sentry(w: Dict[str, Any], cur_ts: int, cur_sentry: Optional[bool]) -> None:
+            prev_state = w.get("last_sentry_state")
+            prev_ts = int(w.get("last_sentry_ts_ms") or 0)
+            if prev_state is not None and prev_ts > 0 and cur_ts > prev_ts:
+                # 按时间跨度加权（单段封顶 2 小时），彻底消除白天 90s 与深夜 600s 轮询频率差异带来的占比失真
+                dt = min(cur_ts - prev_ts, 2 * 3_600_000)
+                w["sentry_total_ms"] = int(w.get("sentry_total_ms") or 0) + dt
+                if prev_state is True:
+                    w["sentry_on_ms"] = int(w.get("sentry_on_ms") or 0) + dt
+            if cur_sentry is not None:
+                w["last_sentry_state"] = cur_sentry
+                w["last_sentry_ts_ms"] = cur_ts
+                w["sentry_samples_total"] = int(w.get("sentry_samples_total") or 0) + 1
+                if cur_sentry is True:
+                    w["sentry_samples_on"] = int(w.get("sentry_samples_on") or 0) + 1
+
+        def _flush_watch(w: Dict[str, Any], end_ts: int, end_soc_val: float) -> None:
+            dur_ms = end_ts - int(w["start_ts_ms"])
+            soc_drop = round(float(w["start_soc"]) - end_soc_val, 2)
+            if dur_ms < 4 * 3_600_000 or soc_drop < 0.8:
+                return
+            custom_cap = self.db.get_cached_battery_capacity_kwh(vin)
+            cap = (
+                custom_cap
+                if (custom_cap is not None and 10.0 <= custom_cap <= 200.0)
+                else estimate_battery_capacity_kwh(sample.car_type, has_fuel=(sample.fuel_soc is not None))
+            )
+            energy_kwh = round((soc_drop / 100.0) * cap, 2)
+            if energy_kwh <= 0.05:
+                return
+            total_ms = int(w.get("sentry_total_ms") or 0)
+            if total_ms > 0:
+                sentry_ratio = float(w.get("sentry_on_ms") or 0) / float(total_ms)
+            elif int(w.get("sentry_samples_total") or 0) > 0:
+                sentry_ratio = float(w.get("sentry_samples_on") or 0) / float(w["sentry_samples_total"])
+            else:
+                sentry_ratio = 0.0
+            self.db.record_parked_drain(
+                vin=vin,
+                start_time_ms=int(w["start_ts_ms"]),
+                end_time_ms=end_ts,
+                start_soc=float(w["start_soc"]),
+                end_soc=end_soc_val,
+                energy_kwh=energy_kwh,
+                sentry_active_ratio=sentry_ratio,
+                min_battery_temp_c=w.get("min_temp_c"),
+                odometer_km=w.get("odometer_km"),
+            )
+
+        if effective_driving or active_trip_present:
+            if watch is not None:
+                # 起步首帧：用上一次驻车最终电量（或当前未补能且里程增幅 <= 1.0 km 的起步电量）结算刚结束的驻车静置掉电
+                end_soc_ref = float(watch["last_soc"])
+                end_ts_ref = int(watch["last_ts_ms"])
+                if (
+                    sample.soc is not None
+                    and 0.0 <= sample.soc <= end_soc_ref
+                    and (end_soc_ref - sample.soc) <= 1.5
+                    and (
+                        sample.mileage_km is None
+                        or watch.get("odometer_km") is None
+                        or abs(sample.mileage_km - float(watch["odometer_km"])) <= 1.0
+                    )
+                ):
+                    end_soc_ref = min(end_soc_ref, sample.soc)
+                    end_ts_ref = max(end_ts_ref, event_ts)
+                _accumulate_sentry(watch, end_ts_ref, None)
+                _flush_watch(watch, end_ts_ref, end_soc_ref)
+                self._parked_watch_by_vin.pop(vin, None)
+            return
+
+        # 驻车态但开始插枪充电 / 预约等待 -> 先结算插枪前的静置掉电（避免整晚开哨兵后次日直接插枪导致掉电账单丢失），再清理基线
+        if sample.charge_state in (1, 2, 4, 6):
+            if watch is not None:
+                _accumulate_sentry(watch, max(int(watch["last_ts_ms"]), event_ts), None)
+                _flush_watch(watch, int(watch["last_ts_ms"]), float(watch["last_soc"]))
+                self._parked_watch_by_vin.pop(vin, None)
+            return
+
+        if sample.soc is None or not (0.0 <= sample.soc <= 100.0) or event_ts <= 0:
+            return
+
+        if watch is None:
+            self._parked_watch_by_vin[vin] = _new_watch()
+            return
+
+        # 若驻车期间总里程跳增 > 0.8 km 或电量反升 >= 1.5%（离线补能/BMS 回温大幅回弹），先尝试结算此前有效静置，再重置起点
+        odo_prev = watch.get("odometer_km")
+        if (
+            (odo_prev is not None and sample.mileage_km is not None and abs(sample.mileage_km - float(odo_prev)) > 0.8)
+            or (sample.soc - float(watch["last_soc"]) >= 1.5)
+            or (sample.soc - float(watch["start_soc"]) >= 1.0)
+        ):
+            _accumulate_sentry(watch, int(watch["last_ts_ms"]), None)
+            _flush_watch(watch, int(watch["last_ts_ms"]), float(watch["last_soc"]))
+            self._parked_watch_by_vin[vin] = _new_watch()
+            return
+
+        _accumulate_sentry(watch, event_ts, sample.sentry_mode)
+        watch["last_ts_ms"] = max(int(watch["last_ts_ms"]), event_ts)
+        watch["last_soc"] = sample.soc
+        if watch.get("odometer_km") is None and sample.mileage_km is not None:
+            watch["odometer_km"] = sample.mileage_km
+        if sample.min_battery_temp_c is not None:
+            prev_min_t = watch.get("min_temp_c")
+            watch["min_temp_c"] = min(float(prev_min_t), sample.min_battery_temp_c) if prev_min_t is not None else sample.min_battery_temp_c
+
+        # 超长停放（如机场停数天未开车）：每满 24 小时且掉电 >= 1.5% 原地刷新一次记录，平时完全 0 数据库访问
+        if (event_ts - int(watch["last_flushed_ms"])) >= 24 * 3_600_000 and (float(watch["start_soc"]) - sample.soc) >= 1.5:
+            _flush_watch(watch, int(watch["last_ts_ms"]), sample.soc)
+            watch["last_flushed_ms"] = event_ts
+
+    def _observe_daily_health_snapshot(self, sample: TelemetrySample, effective_driving: bool) -> None:
+        """仅在行车态（TPMS 传感器已唤醒且数据库连接已处于活跃期）按自然日摘取最多 1 条胎压与电池最低温快照。"""
+        if not effective_driving:
+            return
+        tires = (sample.lf_pressure_kpa, sample.rf_pressure_kpa, sample.lr_pressure_kpa, sample.rr_pressure_kpa)
+        valid_tire_count = sum(1 for v in tires if v is not None)
+        has_all_tires = valid_tire_count == 4
+        has_temp = sample.min_battery_temp_c is not None
+        if valid_tire_count < 2 and not has_temp:
+            return
+
+        event_ts = sample.received_at_ms if sample.received_at_ms > 0 else sample.ts_ms
+        if event_ts <= 0:
+            return
+        day_key = datetime.fromtimestamp(event_ts / 1000.0, tz=SHANGHAI_TZ).strftime("%Y-%m-%d")
+        prev_mark = self._last_health_snap_by_vin.get(sample.vin)
+        if prev_mark is not None:
+            prev_day, prev_all_tires, prev_has_temp = prev_mark
+            if prev_day == day_key:
+                # 当天已记录完整快照，或本次并未带来更完整的传感器字段 -> 直接跳过 0 写库
+                if (prev_all_tires or not has_all_tires) and (prev_has_temp or not has_temp):
+                    return
+
+        self.db.upsert_health_snapshot(
+            vin=sample.vin,
+            day_key=day_key,
+            ts_ms=event_ts,
+            lf_kpa=sample.lf_pressure_kpa,
+            rf_kpa=sample.rf_pressure_kpa,
+            lr_kpa=sample.lr_pressure_kpa,
+            rr_kpa=sample.rr_pressure_kpa,
+            min_battery_temp_c=sample.min_battery_temp_c,
+            odometer_km=sample.mileage_km,
+        )
+        self._last_health_snap_by_vin[sample.vin] = (
+            day_key,
+            has_all_tires or (prev_mark[1] if (prev_mark and prev_mark[0] == day_key) else False),
+            has_temp or (prev_mark[2] if (prev_mark and prev_mark[0] == day_key) else False),
+        )
 
 
 class BackgroundTrackPoller:
