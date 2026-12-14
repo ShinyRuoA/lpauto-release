@@ -2621,30 +2621,74 @@ class TrackerDatabase:
             cur.execute(
                 self._sql(
                     """
+                    SELECT ts_ms, lf_kpa, rf_kpa, lr_kpa, rr_kpa, min_battery_temp_c, odometer_km
+                    FROM vehicle_health_snapshots
+                    WHERE vin = %s AND day_key = %s
+                    """
+                ),
+                (clean_vin, clean_day),
+            )
+            existing = cur.fetchone()
+            if existing is not None:
+                ex = dict(existing)
+                ex_ts = int(ex.get("ts_ms") or 0)
+                inc_ts = int(ts_ms)
+                ex_tires = (ex.get("lf_kpa"), ex.get("rf_kpa"), ex.get("lr_kpa"), ex.get("rr_kpa"))
+                inc_tires = (lf_kpa, rf_kpa, lr_kpa, rr_kpa)
+                ex_cnt = sum(1 for v in ex_tires if v is not None)
+                inc_cnt = sum(1 for v in inc_tires if v is not None)
+                # 四轮原子热力组：有效轮数更多者优先；轮数相同时保留当日最早首趟冷胎基准
+                if inc_cnt > ex_cnt or (inc_cnt == ex_cnt and inc_ts > 0 and (ex_ts <= 0 or inc_ts < ex_ts)):
+                    merged_tires = inc_tires
+                    merged_ts = inc_ts if inc_ts > 0 else ex_ts
+                else:
+                    merged_tires = ex_tires
+                    merged_ts = ex_ts if ex_ts > 0 else inc_ts
+
+                ex_temp = float(ex["min_battery_temp_c"]) if ex.get("min_battery_temp_c") is not None else None
+                if ex_temp is not None and min_battery_temp_c is not None:
+                    merged_temp: Optional[float] = min(ex_temp, float(min_battery_temp_c))
+                else:
+                    merged_temp = float(min_battery_temp_c) if min_battery_temp_c is not None else ex_temp
+
+                ex_odo = float(ex["odometer_km"]) if ex.get("odometer_km") is not None else None
+                if ex_odo is not None and odometer_km is not None:
+                    merged_odo: Optional[float] = max(ex_odo, float(odometer_km))
+                else:
+                    merged_odo = float(odometer_km) if odometer_km is not None else ex_odo
+            else:
+                merged_tires = (lf_kpa, rf_kpa, lr_kpa, rr_kpa)
+                merged_ts = int(ts_ms)
+                merged_temp = float(min_battery_temp_c) if min_battery_temp_c is not None else None
+                merged_odo = float(odometer_km) if odometer_km is not None else None
+
+            cur.execute(
+                self._sql(
+                    """
                     INSERT INTO vehicle_health_snapshots (
                         vin, day_key, ts_ms, lf_kpa, rf_kpa, lr_kpa, rr_kpa,
                         min_battery_temp_c, odometer_km
                     ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (vin, day_key) DO UPDATE SET
                         ts_ms = EXCLUDED.ts_ms,
-                        lf_kpa = COALESCE(EXCLUDED.lf_kpa, vehicle_health_snapshots.lf_kpa),
-                        rf_kpa = COALESCE(EXCLUDED.rf_kpa, vehicle_health_snapshots.rf_kpa),
-                        lr_kpa = COALESCE(EXCLUDED.lr_kpa, vehicle_health_snapshots.lr_kpa),
-                        rr_kpa = COALESCE(EXCLUDED.rr_kpa, vehicle_health_snapshots.rr_kpa),
-                        min_battery_temp_c = COALESCE(EXCLUDED.min_battery_temp_c, vehicle_health_snapshots.min_battery_temp_c),
-                        odometer_km = COALESCE(EXCLUDED.odometer_km, vehicle_health_snapshots.odometer_km)
+                        lf_kpa = EXCLUDED.lf_kpa,
+                        rf_kpa = EXCLUDED.rf_kpa,
+                        lr_kpa = EXCLUDED.lr_kpa,
+                        rr_kpa = EXCLUDED.rr_kpa,
+                        min_battery_temp_c = EXCLUDED.min_battery_temp_c,
+                        odometer_km = EXCLUDED.odometer_km
                     """
                 ),
                 (
                     clean_vin,
                     clean_day,
-                    int(ts_ms),
-                    lf_kpa,
-                    rf_kpa,
-                    lr_kpa,
-                    rr_kpa,
-                    min_battery_temp_c,
-                    odometer_km,
+                    merged_ts,
+                    merged_tires[0],
+                    merged_tires[1],
+                    merged_tires[2],
+                    merged_tires[3],
+                    merged_temp,
+                    merged_odo,
                 ),
             )
             cur.execute(

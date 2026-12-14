@@ -148,7 +148,7 @@ class TripSegmentProcessor:
         self._gps_dist_by_trip_id: Dict[int, float] = {}
         self._charge_watch_by_vin: Dict[str, Dict[str, Any]] = {}
         self._parked_watch_by_vin: Dict[str, Dict[str, Any]] = {}
-        self._last_health_snap_by_vin: Dict[str, Tuple[str, bool, bool]] = {}
+        self._last_health_snap_by_vin: Dict[str, Tuple[str, bool, Optional[float]]] = {}
         self._boost_until_ms: int = 0
 
     def activate_boost(self, duration_sec: Optional[int] = None, now_epoch_ms: Optional[int] = None) -> int:
@@ -867,12 +867,17 @@ class TripSegmentProcessor:
         if event_ts <= 0:
             return
         day_key = datetime.fromtimestamp(event_ts / 1000.0, tz=SHANGHAI_TZ).strftime("%Y-%m-%d")
+        cur_temp = sample.min_battery_temp_c
         prev_mark = self._last_health_snap_by_vin.get(sample.vin)
         if prev_mark is not None:
-            prev_day, prev_all_tires, prev_has_temp = prev_mark
+            prev_day, prev_all_tires, prev_min_temp = prev_mark
             if prev_day == day_key:
-                # 当天已记录完整快照，或本次并未带来更完整的传感器字段 -> 直接跳过 0 写库
-                if (prev_all_tires or not has_all_tires) and (prev_has_temp or not has_temp):
+                temp_dropped_lower = (
+                    cur_temp is not None
+                    and (prev_min_temp is None or cur_temp <= prev_min_temp - 1.0)
+                )
+                # 当天已记录完整四轮胎压且本次既未补齐四轮胎压、电池最低温也未创新低 -> 直接跳过 0 写库
+                if (prev_all_tires or not has_all_tires) and not temp_dropped_lower:
                     return
 
         self.db.upsert_health_snapshot(
@@ -883,13 +888,19 @@ class TripSegmentProcessor:
             rf_kpa=sample.rf_pressure_kpa,
             lr_kpa=sample.lr_pressure_kpa,
             rr_kpa=sample.rr_pressure_kpa,
-            min_battery_temp_c=sample.min_battery_temp_c,
+            min_battery_temp_c=cur_temp,
             odometer_km=sample.mileage_km,
         )
+        prev_same_day = prev_mark if (prev_mark and prev_mark[0] == day_key) else None
+        next_min_temp: Optional[float]
+        if prev_same_day and prev_same_day[2] is not None and cur_temp is not None:
+            next_min_temp = min(prev_same_day[2], cur_temp)
+        else:
+            next_min_temp = cur_temp if cur_temp is not None else (prev_same_day[2] if prev_same_day else None)
         self._last_health_snap_by_vin[sample.vin] = (
             day_key,
-            has_all_tires or (prev_mark[1] if (prev_mark and prev_mark[0] == day_key) else False),
-            has_temp or (prev_mark[2] if (prev_mark and prev_mark[0] == day_key) else False),
+            has_all_tires or (prev_same_day[1] if prev_same_day else False),
+            next_min_temp,
         )
 
 
