@@ -1,9 +1,9 @@
 {
-  "versionName": "5.5.1",
-  "versionCode": 5005001,
-  "tagName": "v5.5.1",
-  "publishedAt": "2026-12-15T09:33:16Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.5.1/-5.5.1.apk",
-  "sha256": "9a199e09eac4d2dfa22c8a0ad7d0cfd29d6130c0bc8454540f3670573b938ce1",
-  "updateDescription": "1. 修复粘贴导入家庭授权口令后提示横幅一直停留在「正在同步整车数据」的问题，同步完成后即时更新为已联通状态\n2. 优化设置页粘贴导入口令后的同页联动刷新，无需退出重进即可实时回显已导入的高德 Key 状态"
+  "versionName": "5.5.4",
+  "versionCode": 5005004,
+  "tagName": "v5.5.4",
+  "publishedAt": "2026-12-15T11:27:10Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.5.4/-5.5.4.apk",
+  "sha256": "da133a110401256341d0e0ff15137989c78f215a510897a31d7be4df088da95b",
+  "updateDescription": "1. 优化 3 套 3D 实景主题背景构图与车模视角，整体下移画卷并对齐官方低机位地平线层次感\n2. 优化支持 3D 车型的加载过渡体验，显示微晶「车模加载中」轻提示并在首帧对齐后约 1 秒内丝滑亮屏\n3. 优化 3D 车模持久化缓存、完整性自检自愈与切后台保活机制，避免页面重建重复加载\n4. 精简云端轨迹服务卡片操作按钮文案（保存测试、分享凭证、导入凭证）"
 }
