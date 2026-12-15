@@ -1,9 +1,9 @@
 {
-  "versionName": "5.4.3",
-  "versionCode": 5004003,
-  "tagName": "v5.4.3",
-  "publishedAt": "2026-12-13T08:00:03Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.4.3/-5.4.3.apk",
-  "sha256": "38bd56de188d750aecdfda297ab4278342ce723770965eabf03199667908757a",
-  "updateDescription": "1. 优化短途行程准入策略，支持识别 200 米及以上上路行驶短途并智能过滤停车场低速挪车\n2. 加固相邻短途与整公里进位行程的融合匹配门禁，防止微短途轨迹错配"
+  "versionName": "5.5.0",
+  "versionCode": 5005000,
+  "tagName": "v5.5.0",
+  "publishedAt": "2026-12-15T02:05:54Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.5.0/-5.5.0.apk",
+  "sha256": "4787ce80e8610ffcec07097388150d1a4d7349834401cc464a0bd3d665ae8816",
+  "updateDescription": "1. 优化充电中状态展示，首页胶囊与桌面 4x2 插件同步显示剩余时长与实时充电功率\n2. 升级轨迹回放渲染引擎，支持弯道/掉头圆弧平滑、车头切线转向及高德道路抓路贴合（本地加密缓存）\n3. 新增通电未锁车挂 P 挡 120 秒防拆单缓冲与历史重复碎片行程自动归一自愈\n4. 支持充后里程账本、四档分时电价、行程中文起终点与爱车外观参数通过私有云端多手机无感同步，并支持家庭副账号查看充电统计图表\n5. 新增家庭副号零手输授权口令分享，副号复制后打开 App 首页即可自动弹窗一键启用（可选附带个人高德 Key）\n6. 新增驻车待机与哨兵掉电监控账单，以及近 30 个出车日四轮胎压慢撒气提前预警与电池最低温走势监测"
 }
