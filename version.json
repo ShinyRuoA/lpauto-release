@@ -1,9 +1,9 @@
 {
-  "versionName": "5.5.0",
-  "versionCode": 5005000,
-  "tagName": "v5.5.0",
-  "publishedAt": "2026-12-15T02:05:54Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.5.0/-5.5.0.apk",
-  "sha256": "4787ce80e8610ffcec07097388150d1a4d7349834401cc464a0bd3d665ae8816",
-  "updateDescription": "1. 优化充电中状态展示，首页胶囊与桌面 4x2 插件同步显示剩余时长与实时充电功率\n2. 升级轨迹回放渲染引擎，支持弯道/掉头圆弧平滑、车头切线转向及高德道路抓路贴合（本地加密缓存）\n3. 新增通电未锁车挂 P 挡 120 秒防拆单缓冲与历史重复碎片行程自动归一自愈\n4. 支持充后里程账本、四档分时电价、行程中文起终点与爱车外观参数通过私有云端多手机无感同步，并支持家庭副账号查看充电统计图表\n5. 新增家庭副号零手输授权口令分享，副号复制后打开 App 首页即可自动弹窗一键启用（可选附带个人高德 Key）\n6. 新增驻车待机与哨兵掉电监控账单，以及近 30 个出车日四轮胎压慢撒气提前预警与电池最低温走势监测"
+  "versionName": "5.5.1",
+  "versionCode": 5005001,
+  "tagName": "v5.5.1",
+  "publishedAt": "2026-12-15T09:33:16Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.5.1/-5.5.1.apk",
+  "sha256": "9a199e09eac4d2dfa22c8a0ad7d0cfd29d6130c0bc8454540f3670573b938ce1",
+  "updateDescription": "1. 修复粘贴导入家庭授权口令后提示横幅一直停留在「正在同步整车数据」的问题，同步完成后即时更新为已联通状态\n2. 优化设置页粘贴导入口令后的同页联动刷新，无需退出重进即可实时回显已导入的高德 Key 状态"
 }
