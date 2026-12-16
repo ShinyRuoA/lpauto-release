@@ -1,9 +1,9 @@
 {
-  "versionName": "5.5.7",
-  "versionCode": 5005007,
-  "tagName": "v5.5.7",
-  "publishedAt": "2026-12-16T00:27:37Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.5.7/-5.5.7.apk",
-  "sha256": "078e62fd974af5e8b660d11915ca65fa79f7839c0207c7a5dc8cd5cc36804797",
-  "updateDescription": "1. 焕新首页「近6周百公里能耗」卡片，采用纤细微晶导轨光柱、动态差值量程、柱顶跟随数值与综合均值水位虚线\n2. 焕新首页「周能耗分布」卡片，采用纤细横贯式分段能量光谱条与三联微晶分项指标舱并适配冰川天青座舱配色\n3. 优化首页首屏纵向空间配比与底部四页能耗卡片安全高度，消除小屏数字挤压截断"
+  "versionName": "5.5.16",
+  "versionCode": 5005016,
+  "tagName": "v5.5.16",
+  "publishedAt": "2026-12-16T08:40:36Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.5.16/-5.5.16.apk",
+  "sha256": "7a2cbe7d970739fe48991ceea811422880574424baa9c6829ed59d189a8f21a3",
+  "updateDescription": "1. 优化首页大小屏幕自适应布局，车模舞台、快捷控车、胎压车况与温控能耗卡片按比例协调伸缩\n2. 焕新充电中心一体化微晶布局与物理弹簧开关交互，修复锁屏亮屏或静置后电量温度偶发变 -- 的问题\n3. 修复自动空调在冬夏温差场景下误显示制冷或自然通风的问题，并支持开/关空调后杀进程重开即时回显\n4. 焕新行驶记录座舱微晶布局（悬浮滑块、三等分总览与四列指标舱），统一充电记录能量柱宽并优化历史提示文案"
 }
