@@ -1,9 +1,9 @@
 {
-  "versionName": "5.5.4",
-  "versionCode": 5005004,
-  "tagName": "v5.5.4",
-  "publishedAt": "2026-12-15T11:27:10Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.5.4/-5.5.4.apk",
-  "sha256": "da133a110401256341d0e0ff15137989c78f215a510897a31d7be4df088da95b",
-  "updateDescription": "1. 优化 3 套 3D 实景主题背景构图与车模视角，整体下移画卷并对齐官方低机位地平线层次感\n2. 优化支持 3D 车型的加载过渡体验，显示微晶「车模加载中」轻提示并在首帧对齐后约 1 秒内丝滑亮屏\n3. 优化 3D 车模持久化缓存、完整性自检自愈与切后台保活机制，避免页面重建重复加载\n4. 精简云端轨迹服务卡片操作按钮文案（保存测试、分享凭证、导入凭证）"
+  "versionName": "5.5.7",
+  "versionCode": 5005007,
+  "tagName": "v5.5.7",
+  "publishedAt": "2026-12-16T00:27:37Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.5.7/-5.5.7.apk",
+  "sha256": "078e62fd974af5e8b660d11915ca65fa79f7839c0207c7a5dc8cd5cc36804797",
+  "updateDescription": "1. 焕新首页「近6周百公里能耗」卡片，采用纤细微晶导轨光柱、动态差值量程、柱顶跟随数值与综合均值水位虚线\n2. 焕新首页「周能耗分布」卡片，采用纤细横贯式分段能量光谱条与三联微晶分项指标舱并适配冰川天青座舱配色\n3. 优化首页首屏纵向空间配比与底部四页能耗卡片安全高度，消除小屏数字挤压截断"
 }
