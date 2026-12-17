@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="x-leapauto-guide" content="leapauto-guide-v1" />
+<title>离谱汽车 · 魔搭创空间国内极速轨迹服务 0 元部署教程</title>
+<style>
+  :root {
+    --bg-page: #121417;
+    --surface-card: #1b1e23;
+    --surface-inset: rgba(255, 255, 255, 0.055);
+    --surface-elevated: #22262c;
+    --border-glass: rgba(255, 255, 255, 0.11);
+    --border-subtle: rgba(255, 255, 255, 0.07);
+    --text-primary: #eceff4;
+    --text-secondary: #9aa2af;
+    --text-muted: #68707d;
+    --btn-primary-bg: #e4e4e4;
+    --btn-primary-fg: #202020;
+    --status-good: #00c853;
+    --status-good-soft: rgba(0, 200, 83, 0.13);
+    --status-warn: #f59e0b;
+    --status-warn-soft: rgba(245, 158, 11, 0.13);
+    --code-bg: #101216;
+  }
+  html.light, body.light {
+    --bg-page: #f3f4f6;
+    --surface-card: #ffffff;
+    --surface-inset: rgba(0, 0, 0, 0.045);
+    --surface-elevated: #f8f9fa;
+    --border-glass: rgba(0, 0, 0, 0.10);
+    --border-subtle: rgba(0, 0, 0, 0.06);
+    --text-primary: #1f2328;
+    --text-secondary: #57606a;
+    --text-muted: #8c959f;
+    --btn-primary-bg: #303030;
+    --btn-primary-fg: #ffffff;
+    --status-good: #00a846;
+    --status-good-soft: rgba(0, 168, 70, 0.11);
+    --status-warn: #d97706;
+    --status-warn-soft: rgba(217, 119, 6, 0.11);
+    --code-bg: #f1f3f5;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    min-height: 100%;
+    background: var(--bg-page);
+    color: var(--text-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  button { font-family: inherit; }
+  a { color: var(--status-good); text-decoration: none; }
+
+  .web-header {
+    position: sticky; top: 0; z-index: 50;
+    background: var(--surface-card);
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 12px 16px;
+  }
+  body.embed-app .web-header { display: none; }
+  .web-header-inner {
+    max-width: 680px; margin: 0 auto;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .web-title { font-size: 15.5px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .dot-live { width: 8px; height: 8px; border-radius: 50%; background: var(--status-good); box-shadow: 0 0 8px var(--status-good); }
+  .theme-btn {
+    border: 1px solid var(--border-glass); background: var(--surface-inset);
+    color: var(--text-primary); border-radius: 8px; padding: 5px 10px;
+    font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+
+  .container {
+    max-width: 680px; margin: 0 auto;
+    padding: 14px 14px 40px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+
+  /* 顶部一键复制电脑端部署速查包 */
+  .pack-banner {
+    background: var(--surface-card); border: 1px solid var(--border-glass);
+    border-radius: 15px; padding: 13px 14px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .pack-title { font-size: 13.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+  .pack-sub { font-size: 12px; color: var(--text-secondary); line-height: 1.48; }
+  .primary-action-btn {
+    width: 100%; min-height: 38px; padding: 8px 14px; border: none; border-radius: 10px;
+    background: var(--btn-primary-bg); color: var(--btn-primary-fg);
+    font-size: 13px; font-weight: 700; cursor: pointer; transition: opacity 0.15s;
+  }
+  .primary-action-btn:active { opacity: 0.82; }
+
+  /* 三栏分段导航（纯国内版：图文步骤 / AI 自动代配 / 常见排错） */
+  .guide-tabs {
+    position: sticky; top: 0; z-index: 40;
+    background: var(--surface-elevated); border: 1px solid var(--border-glass);
+    border-radius: 12px; padding: 3px;
+    display: grid; grid-template-columns: 1.1fr 1.15fr 0.9fr; gap: 4px;
+  }
+  body:not(.embed-app) .guide-tabs { top: 56px; }
+  .g-tab {
+    height: 34px; border: none; border-radius: 9px; background: transparent;
+    color: var(--text-secondary); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  }
+  .g-tab.active { background: var(--btn-primary-bg); color: var(--btn-primary-fg); }
+
+  .tab-pane { display: none; flex-direction: column; gap: 12px; }
+  .tab-pane.active { display: flex; }
+
+  /* 步骤闯关卡片 */
+  .step-card {
+    background: var(--surface-card); border: 1px solid var(--border-glass);
+    border-radius: 15px; padding: 14px 15px;
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .step-head { display: flex; align-items: center; gap: 8px; }
+  .step-badge {
+    font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
+    background: var(--status-good-soft); color: var(--status-good); flex-shrink: 0;
+  }
+  .step-title { font-size: 14px; font-weight: 700; flex: 1; }
+  .step-p { font-size: 12.5px; color: var(--text-secondary); line-height: 1.56; }
+  .step-p b { color: var(--text-primary); }
+  .step-p code {
+    font-family: Consolas, Monaco, monospace; font-size: 11.5px;
+    background: var(--surface-inset); padding: 1px 5px; border-radius: 4px; color: var(--text-primary);
+  }
+
+  .copy-line {
+    background: var(--code-bg); border: 1px solid var(--border-subtle);
+    border-radius: 10px; padding: 8px 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .copy-line code {
+    font-family: Consolas, Monaco, monospace; font-size: 11.5px; color: var(--text-primary);
+    word-break: break-all; flex: 1;
+  }
+  .copy-tag {
+    border: 1px solid var(--border-glass); background: var(--surface-card);
+    color: var(--text-primary); border-radius: 7px; padding: 4px 10px;
+    font-size: 11.5px; font-weight: 600; cursor: pointer; flex-shrink: 0;
+  }
+
+  .file-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .f-chip {
+    font-family: Consolas, Monaco, monospace; font-size: 11px;
+    padding: 2px 7px; border-radius: 6px;
+    background: var(--surface-inset); border: 1px solid var(--border-subtle); color: var(--text-primary);
+  }
+
+  .warn-box {
+    background: var(--status-warn-soft); border-left: 3px solid var(--status-warn);
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.52; color: var(--text-primary);
+  }
+  .good-box {
+    background: var(--status-good-soft); border-left: 3px solid var(--status-good);
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.52; color: var(--text-primary);
+  }
+
+  /* 0 图片体积纯 CSS 1:1 网页控件防错还原图 */
+  .ui-mockup {
+    background: #0d1015; color: #e6edf3;
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 12px;
+    padding: 11px 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .ui-mock-cap { font-size: 11px; color: #9aa2af; display: flex; justify-content: space-between; }
+  .ur-dropdown-mock {
+    background: #171c24; border: 1.5px solid #00c853; border-radius: 8px;
+    padding: 8px 10px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; font-weight: 700; color: #4ade80;
+  }
+  .ur-row-2col { display: grid; grid-template-columns: 0.9fr 1.35fr; gap: 7px; }
+  @media (max-width: 360px) { .ur-row-2col { grid-template-columns: 1fr; } }
+  .ur-field {
+    background: #171c24; border: 1px solid rgba(255,255,255,0.16); border-radius: 8px;
+    padding: 7px 9px; font-size: 11.5px; font-family: Consolas, monospace; word-break: break-all;
+  }
+  .ur-wrong { font-size: 11px; color: #ff6b6b; text-decoration: line-through; opacity: 0.88; margin-bottom: 3px; }
+  .ur-right {
+    background: rgba(0,200,83,0.16); border: 1.5px solid #00c853; border-radius: 8px;
+    padding: 6px 8px; font-size: 11.5px; font-weight: 700; color: #4ade80;
+  }
+
+  .prompt-pre {
+    white-space: pre-wrap; word-break: break-all;
+    font-size: 11.5px; line-height: 1.52; color: #d1fae5;
+    font-family: Consolas, Monaco, monospace;
+    background: #141922; border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 9px; padding: 10px; max-height: 290px; overflow-y: auto;
+  }
+
+  /* 常见排错手风琴 */
+  .faq-item {
+    background: var(--surface-card); border: 1px solid var(--border-glass);
+    border-radius: 13px; overflow: hidden;
+  }
+  .faq-q {
+    width: 100%; border: none; background: transparent; color: var(--text-primary);
+    padding: 12px 14px; text-align: left; font-size: 12.5px; font-weight: 600;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer;
+  }
+  .faq-a {
+    display: none; padding: 10px 14px 12px; font-size: 12px; color: var(--text-secondary);
+    line-height: 1.58; border-top: 1px solid var(--border-subtle);
+  }
+  .faq-a b, .faq-a code { color: var(--text-primary); }
+  .faq-item.open .faq-a { display: block; }
+
+  .toast-float {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    background: #00c853; color: #07130b; font-size: 12.5px; font-weight: 700;
+    padding: 9px 18px; border-radius: 99px; box-shadow: 0 10px 28px rgba(0,0,0,0.35);
+    z-index: 300; opacity: 0; pointer-events: none; transition: opacity 0.2s;
+    max-width: 90vw; text-align: center;
+  }
+  .toast-float.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<header class="web-header">
+  <div class="web-header-inner">
+    <div class="web-title">
+      <span class="dot-live"></span>
+      <span>离谱汽车 · 魔搭国内极速轨迹 0 元部署教程</span>
+    </div>
+    <button id="themeBtn" class="theme-btn" type="button">切换深/浅色</button>
+  </div>
+</header>
+
+<main class="container">
+  <!-- 置顶：一键复制电脑端部署速查包 -->
+  <section class="pack-banner">
+    <div>
+      <div class="pack-title">📋 手机看教程 · 电脑 5 分钟极速部署</div>
+      <div class="pack-sub">
+        <b>魔搭（ModelScope，简称 MS）</b>是本应用官方推荐配置动态轨迹的首选服务平台——国内极速直连免魔法、0 费用、免注册任何外部云数据库！点击下方按钮一键复制全部直达网址与核心避坑参数，粘贴到电脑微信「文件传输助手」照着点即可：
+      </div>
+    </div>
+    <button class="primary-action-btn" type="button" onclick="copyPcCheatSheet()">一键复制「电脑端部署速查包」发微信</button>
+  </section>
+
+  <!-- 三栏导航（纯国内版） -->
+  <nav class="guide-tabs" id="gTabs">
+    <button class="g-tab active" data-pane="paneSteps" type="button">🚀 图文步骤</button>
+    <button class="g-tab" data-pane="paneAi" type="button">🤖 AI 自动代配</button>
+    <button class="g-tab" data-pane="paneFaq" type="button">🩺 常见排错</button>
+  </nav>
+
+  <!-- ==================== Tab 1：魔搭创空间 + UptimeRobot 手把手 5 步闯关 ==================== -->
+  <section id="paneSteps" class="tab-pane active">
+    <article class="step-card">
+      <div class="step-head">
+        <span class="step-badge">STEP 1</span>
+        <span class="step-title">下载 lp-tracker-ms 部署包 & 魔搭实名</span>
+      </div>
+      <div class="step-p">
+        1. 电脑浏览器打开下方官方发布仓，点击右上角绿色按钮 <b>&lt;&gt; Code → Download ZIP</b> 下载解压，打开里面的 <b>lp-tracker-ms</b> 文件夹（<code>ms</code> 即魔搭 <code>ModelScope</code> 的简称，确认含以下 10 个核心文件）：
+      </div>
+      <div class="copy-line">
+        <code>https://github.com/stephenwang1011/lpauto-release</code>
+        <button class="copy-tag" type="button" onclick="copyTxt('https://github.com/stephenwang1011/lpauto-release')">复制网址</button>
+      </div>
+      <div class="file-chips">
+        <span class="f-chip">Dockerfile</span><span class="f-chip">ms_deploy.json</span><span class="f-chip">README.md</span>
+        <span class="f-chip">requirements.txt</span><span class="f-chip">app.py</span><span class="f-chip">web_ui.py</span>
+        <span class="f-chip">db.py</span><span class="f-chip">leap_client.py</span><span class="f-chip">poller.py</span><span class="f-chip">service.py</span>
+      </div>
+      <div class="step-p">
+        2. 注册登录 <a href="https://www.modelscope.cn" target="_blank" rel="noopener">魔搭社区 modelscope.cn</a>，进入「个人中心 → 账号设置」完成<b>绑定阿里云账号与实名认证</b>（魔搭官方规定 Docker 创空间仅向实名用户免费开放，全程 0 费用、无需绑信用卡，授权页请勾选全部授权项）。
+      </div>
+      <div class="warn-box">
+        ⚠️ <b>防扣费唯一铁律</b>：创建时云资源<b>只选标注免费的 CPU 基础档（如 2vCPU · 免费按需分配）</b>，切勿勾选任何按小时计费的付费 GPU / PAI-EAS 升级机型！
+      </div>
+    </article>
+
+    <article class="step-card">
+      <div class="step-head">
+        <span class="step-badge">STEP 2</span>
+        <span class="step-title">一键上传文件夹 & 配置唯一密码 API_SECRET</span>
+      </div>
+      <div class="step-p">
+        1. 电脑打开魔搭<b>「快速创建并部署」</b>直达页，填写英文名称（如 <code>lp-tracker</code>），直接上传解压出的整个 <b>lp-tracker-ms</b> 文件夹（平台会自动识别 <code>ms_deploy.json</code> 配好 Docker 模式与 <code>7860</code> 端口）：
+      </div>
+      <div class="copy-line">
+        <code>https://www.modelscope.cn/studios/create?template=quick</code>
+        <button class="copy-tag" type="button" onclick="copyTxt('https://www.modelscope.cn/studios/create?template=quick')">复制网址</button>
+      </div>
+      <div class="ui-mockup">
+        <div class="ui-mock-cap"><span>魔搭后台两处必核对项</span><span>免配外部数据库</span></div>
+        <div class="ur-field" style="border-color:#00c853;">
+          ① 可见性：<b style="color:#4ade80;">✓ 体验公开、代码仓库不可见</b>（或公开；切勿选完全私有）
+        </div>
+        <div class="ur-field">
+          ② 设置 → 密文变量（Secrets）：<b style="color:#4ade80;">API_SECRET</b> = <span style="color:#9aa2af;">自定义12位以上强密码</span>
+        </div>
+      </div>
+      <div class="step-p">
+        2. 保存 <b>API_SECRET</b> 后，点击设置页右侧的 <b>「上线」或「重启创空间」</b>（首次构建约 1 ~ 2 分钟，程序自动挂载魔搭自带的 <code>/mnt/workspace/leapauto-tracker.db</code> 持久盘 SQLite，<b>无需配置 DATABASE_URL</b>）。
+      </div>
+      <div class="good-box">
+        🔒 <b>为什么体验公开也绝对安全？</b> 选「体验公开、代码不可见」时外人连文件列表都看不到；<code>API_SECRET</code> 保存在平台密文变量中，零跑会话经 Fernet (AES) 强加密落在非 Git 持久盘中，所有接口与 Web 网页看板均带密码门禁 + 连续错 5 次封锁 IP 防爆破，且全套脚本仅执行只读车况查询、不含任何控车指令。
+      </div>
+    </article>
+
+    <article class="step-card">
+      <div class="step-head">
+        <span class="step-badge">STEP 3</span>
+        <span class="step-title">点击右上角 ↗ 提取 .ms.show 直连域名</span>
+      </div>
+      <div class="step-p">
+        创空间顶部状态变为绿色 <b>运行中（Running）</b> 后，在「空间内容」展示框<b>右上角点击 ↗ 独立窗口打开</b>图标，复制新标签页地址栏里的 <code>.ms.show</code> 根域名：
+      </div>
+      <div class="ui-mockup">
+        <div class="ur-wrong">❌ 切勿填外层网页地址：https://www.modelscope.cn/studios/用户名/lp-tracker</div>
+        <div class="ur-right">✅ 正确直连运行域名：https://你的前缀-lp-tracker.ms.show</div>
+      </div>
+      <div class="step-p">
+        <i>小贴士：直接在这个新窗口输入你的 <code>API_SECRET</code> 还能在电脑大屏查看全部行程高清地图与 60FPS 轨迹回放！</i>
+      </div>
+    </article>
+
+    <article class="step-card">
+      <div class="step-head">
+        <span class="step-badge">STEP 4</span>
+        <span class="step-title">配置免费 UptimeRobot 每 5 分钟防休眠保活</span>
+      </div>
+      <div class="step-p">
+        魔搭免费 CPU 空闲约半小时无访问会自动休眠。电脑打开免费免绑卡的 <a href="https://uptimerobot.com" target="_blank" rel="noopener">uptimerobot.com</a> 注册登录 → 点左侧 <b>Monitoring</b> → 右上角 <b>+ New</b>，严格按下图改好两处易错项：
+      </div>
+      <div class="copy-line">
+        <code>https://uptimerobot.com</code>
+        <button class="copy-tag" type="button" onclick="copyTxt('https://uptimerobot.com')">复制网址</button>
+      </div>
+      <div class="copy-line">
+        <code>leapauto-tracker</code>
+        <button class="copy-tag" type="button" onclick="copyTxt('leapauto-tracker')">复制检测关键词</button>
+      </div>
+      <div class="ui-mockup">
+        <div class="ui-mock-cap"><span>2026 新版 UptimeRobot 1:1 防错对照图</span><span>Monitor interval: 5m</span></div>
+        <div style="font-size:11px;color:#fbbf24;">① 点击页面最顶部默认的 HTTP 大框，切换为第 2 项（防 HEAD 请求报 403）：</div>
+        <div class="ur-dropdown-mock"><span>🌐 Keyword monitoring（关键字监控）</span><span>▾</span></div>
+        <div style="font-size:11px;color:#9aa2af;">URL to monitor（在你的 .ms.show 域名末尾加上 /health）：</div>
+        <div class="ur-field">https://你的前缀-lp-tracker.ms.show<b style="color:#4ade80;">/health</b></div>
+        <div style="font-size:11px;color:#fbbf24;">② Keyword 右侧条件框默认是反的（exists），必改成 does not exist：</div>
+        <div class="ur-row-2col">
+          <div class="ur-field" style="display:flex;align-items:center;">leapauto-tracker</div>
+          <div>
+            <div class="ur-wrong">❌ Start incident when keyword exists</div>
+            <div class="ur-right">✅ Start incident when keyword does not exist ▾</div>
+          </div>
+        </div>
+      </div>
+      <div class="step-p">
+        确认底部 <b>Monitor interval</b> 为 <b>5m（5 分钟）</b>，点击 <b>Create monitor</b>，几秒后变为绿灯 <b>Up</b> 即实现 24 小时永不休眠！
+      </div>
+    </article>
+
+    <article class="step-card">
+      <div class="step-head">
+        <span class="step-badge">STEP 5</span>
+        <span class="step-title">回到 App 填入配置 & 副账号永不顶号技巧</span>
+      </div>
+      <div class="step-p">
+        1. 返回 App「设置 → 动态轨迹服务配置」，确认选中 <b>魔搭(推荐)</b>：<br/>
+        • <b>魔搭服务地址</b>：填 <code>https://你的前缀-lp-tracker.ms.show</code><br/>
+        • <b>魔搭访问令牌</b>：<b>直接留空不填</b><br/>
+        • <b>管理密码 (API_SECRET)</b>：填第 2 步设的密码<br/>
+        2. 先点 <b>「保存测试」</b> 显示连接成功，再点 <b>「同步凭据」</b> 即可开始 24 小时自动采集！
+      </div>
+      <div class="good-box">
+        💡 <b>强烈推荐「家庭共享副账号」永不互踢法</b>：在零跑官方 App 用家人手机号开通共享副账号 → 在离谱汽车 App 临时登录该副账号点一次「同步凭据」喂给云端 → 退出并重新登回你的车主主账号（退出账号不会清空轨迹服务配置！主号日常控车+看充电记录，云端用副号后台采轨迹，彻底解耦永不顶号）。家人的手机只需点「分享凭证 → 微信复制打开 App」即可零手输共享轨迹！
+      </div>
+    </article>
+  </section>
+
+  <!-- ==================== Tab 2：AI Agent 全自动辅助配置提示词 ==================== -->
+  <section id="paneAi" class="tab-pane">
+    <article class="step-card">
+      <div class="step-head">
+        <span class="step-badge">AI AGENT</span>
+        <span class="step-title">一句话让 AI 编程助手全自动建仓上线</span>
+      </div>
+      <div class="step-p">
+        如果你电脑上装有 <b>OpenCode、Claude Code、Cursor、Trae、Windsurf 或 Qwen Code</b> 等具备终端执行能力的 AI 助手，<b>连魔搭网页都不用手动点</b>！<br/>
+        只需先完成魔搭账号的阿里云实名认证，然后在魔搭 <a href="https://www.modelscope.cn/my/myaccesstoken" target="_blank" rel="noopener">「个人中心 → 访问令牌」</a> 复制一串带写权限的 <code>ms-...</code> 令牌，点击下方一键复制提示词发给本机 AI 助手，2 分钟全自动搞定并返回可填地址：
+      </div>
+      <div class="copy-line">
+        <code>https://www.modelscope.cn/my/myaccesstoken</code>
+        <button class="copy-tag" type="button" onclick="copyTxt('https://www.modelscope.cn/my/myaccesstoken')">复制令牌页</button>
+      </div>
+      <div class="ui-mockup">
+        <div class="ui-mock-cap"><span>魔搭创空间 AI 全自动部署提示词（实测 100% 跑通）</span><span>替换前两行尖括号即可</span></div>
+        <pre id="aiPromptMs" class="prompt-pre">请帮我将「离谱汽车」动态轨迹采集服务端全自动部署到我的魔搭创空间（ModelScope Studio）：
+1. 我的魔搭 SDK 访问令牌：&lt;在此填入你的 ms-... 访问令牌&gt;
+2. 我要设置的服务管理密码 API_SECRET：&lt;在此填入自定义的12位以上字母+数字强密码&gt;
+3. 期望创空间英文名称：lp-tracker
+
+请严格按以下经实测验证的魔搭官方 OpenAPI v1 流程自动执行（全程仅在系统临时目录中操作，严禁将我的令牌写入项目文件或日志，执行完毕后彻底删除本地临时克隆目录与环境变量）：
+1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部 10 个部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, app.py, web_ui.py, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
+2) 调用 POST https://www.modelscope.cn/api/v1/login（JSON: {"AccessToken": "..."}）获取我的魔搭用户名（owner）；再调用 GET https://modelscope.cn/openapi/v1/studios/hardware（Authorization: Bearer &lt;令牌&gt;）获取当前账号可用的免费 CPU 规格名称（如 platform/2v-cpu-8g-mem）；
+3) 调用 POST https://modelscope.cn/openapi/v1/studios 创建创空间：owner=我的用户名，repo_name="lp-tracker"，display_name="LP Tracker"，sdk_type="docker"，visibility="protected"（体验公开、代码仓库不可见），hardware=第2步查到的免费 CPU 规格（严禁选用任何付费机型）；若已存在同名空间则直接复用；
+4) 在临时目录克隆 https://oauth2:&lt;令牌&gt;@www.modelscope.cn/studios/&lt;owner&gt;/lp-tracker.git，将 lp-tracker-ms 的全部部署文件覆盖至仓库根目录，commit 并 git push 到 master 分支；
+5) 调用 POST（若已存在则 PUT）https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker/secrets 写入密文环境变量：{"key": "API_SECRET", "value": "&lt;我的API_SECRET&gt;"}（无需配置 DATABASE_URL，程序会自动挂载 /mnt/workspace/leapauto-tracker.db 持久盘 SQLite）；
+6) 调用 POST https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker/deploy 触发构建上线，轮询 GET https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker 直到 runtime.status 变为 "Running"，读取返回的 host 直连域名（形如 https://xxx-lp-tracker.ms.show）；
+7) 使用浏览器兼容 User-Agent（注意请求 .ms.show 时不要携带 Authorization 请求头）请求 GET &lt;host&gt;/health 确认返回 200 OK 且包含 "leapauto-tracker"，再带 X-Tracker-Secret 头请求 GET &lt;host&gt;/api/status 确认 storage.backend == "sqlite"；
+8) 清理所有本地临时目录后，把最终要填进手机「离谱汽车」App 的 .ms.show 服务地址，以及配置免费 UptimeRobot 5 分钟保活（Monitor Type 必选 Keyword monitoring、URL 末尾加 /health、Keyword 填 leapauto-tracker、条件必选 Start incident when keyword does not exist）的完整参数清单发给我。</pre>
+        <button class="primary-action-btn" type="button" onclick="copyAiPrompt()">📋 一键复制「AI Agent 自动部署提示词」</button>
+      </div>
+      <div class="warn-box">
+        🔒 <b>令牌安全提醒</b>：请仅在<b>您自己电脑上的本地可信 AI 编程工具</b>中使用该提示词，切勿把带有真实 <code>ms-...</code> 令牌的消息发到公共微信群或网页聊天室。AI 帮你部署上线成功后，您可以随时去魔搭后台<b>删除或重置该访问令牌</b>，已上线的创空间仍会继续正常运行！
+      </div>
+    </article>
+  </section>
+
+  <!-- ==================== Tab 3：常见排错 FAQ（纯国内魔搭 + UptimeRobot） ==================== -->
+  <section id="paneFaq" class="tab-pane">
+    <div class="faq-item open">
+      <button class="faq-q" type="button"><span>1. UptimeRobot 刚建好就变红灯 Down，提示 Keyword exists？</span><span>⌄</span></button>
+      <div class="faq-a"><code>Keyword to look for</code> 右侧下拉框保留了默认的 <code>Start incident when keyword exists</code>（填反了，导致服务正常在线反而报警！）。点进该监控点击 <b>Edit</b>，把右边下拉框改为 <b>Start incident when keyword does not exist</b> 保存即秒变绿灯 Up。</div>
+    </div>
+    <div class="faq-item">
+      <button class="faq-q" type="button"><span>2. UptimeRobot 一直红灯报 403 Forbidden？</span><span>⌄</span></button>
+      <div class="faq-a">新建监控时顶部类型框没改，用了默认的 <code>HTTP / website monitoring</code>（默认发送 <code>HEAD</code> 请求会被魔搭边缘网关拦截回 403）。请把最顶部的类型大框点开切换为第 2 项 <b>Keyword monitoring</b>（发送标准 <code>GET</code> 请求，返回 200 OK）。</div>
+    </div>
+    <div class="faq-item">
+      <button class="faq-q" type="button"><span>3. App 保存时提示“不能直接使用魔搭网页地址 (modelscope.cn/studios/...)”？</span><span>⌄</span></button>
+      <div class="faq-a"><code>modelscope.cn/studios/...</code> 是魔搭社区的外层网页壳，不能直接转发接口。请在创空间「空间内容」展示框右上角点击 <b>↗ 独立窗口打开</b>，复制新标签页里的 <b>https://xxx.ms.show</b> 直连域名填入 App。</div>
+    </div>
+    <div class="faq-item">
+      <button class="faq-q" type="button"><span>4. App 提示“魔搭网关要求登录 (Please login first)”？</span><span>⌄</span></button>
+      <div class="faq-a">创空间创建时选成了“完全私有 / 仅自己可见”，外部请求会被魔搭登录墙拦截。请进入魔搭创空间「设置」，将可见性改为 <b>「体验公开、代码仓库不可见」</b>（或「公开」）。</div>
+    </div>
+    <div class="faq-item">
+      <button class="faq-q" type="button"><span>5. App 点保存测试报 HTTP 502 / 503 / 504 或返回了网页？</span><span>⌄</span></button>
+      <div class="faq-a">说明创空间此前空闲休眠了，当前请求正在触发容器冷启动唤醒。等待约 <b>20 ~ 35 秒</b>后再点一次「保存测试」即可连通；连通后务必按 STEP 4 配好 UptimeRobot 每 5 分钟保活。</div>
+    </div>
+    <div class="faq-item">
+      <button class="faq-q" type="button"><span>6. App 提示“管理密码 (API_SECRET) 不正确”？</span><span>⌄</span></button>
+      <div class="faq-a">请确认 App 中填的管理密码与魔搭「设置 → 密文变量」中的 <code>API_SECRET</code> 完全一致（注意首尾不要多空格），且在魔搭添加或修改完环境变量后务必点一次 <b>「重启创空间」</b> 才会生效。</div>
+    </div>
+    <div class="faq-item">
+      <button class="faq-q" type="button"><span>7. 魔搭重启或更新代码后，已采集的历史轨迹会丢吗？</span><span>⌄</span></button>
+      <div class="faq-a"><b>不会丢！</b> 数据库默认落在魔搭独立持久化挂载卷 <code>/mnt/workspace/leapauto-tracker.db</code> 中，日常重启、休眠唤醒、升级代码数据均完好保留（而且你手机 App 本地也持久保存了 1000 趟账单与 2000 笔充电记录）。唯一注意：<b>不要主动删除创空间或修改创空间英文名</b>，删空间或改名会清空持久卷。</div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast-float">已复制到剪贴板</div>
+
+<script>
+(function() {
+  "use strict";
+  const params = new URLSearchParams(window.location.search || "");
+  if (params.get("embed") === "app") {
+    document.body.classList.add("embed-app");
+  }
+  const initTheme = params.get("theme");
+  if (initTheme === "light") {
+    document.documentElement.classList.add("light");
+    document.body.classList.add("light");
+  } else if (initTheme !== "dark" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+    document.documentElement.classList.add("light");
+    document.body.classList.add("light");
+  }
+
+  const themeBtn = document.getElementById("themeBtn");
+  if (themeBtn) {
+    themeBtn.addEventListener("click", function() {
+      document.documentElement.classList.toggle("light");
+      document.body.classList.toggle("light");
+    });
+  }
+
+  const toastEl = document.getElementById("toast");
+  let toastTimer = 0;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function() { toastEl.classList.remove("show"); }, 2300);
+  }
+
+  window.copyTxt = function(txt, customMsg) {
+    let handledNative = false;
+    try {
+      if (window.LeapGuideBridge && typeof window.LeapGuideBridge.copyText === "function") {
+        window.LeapGuideBridge.copyText(String(txt));
+        handledNative = true;
+      }
+    } catch (_e) {}
+    if (!handledNative) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(String(txt)).catch(function() { fallbackExecCopy(txt); });
+      } else {
+        fallbackExecCopy(txt);
+      }
+    }
+    showToast(customMsg || ("已复制：" + (txt.length > 30 ? txt.slice(0, 30) + "..." : txt)));
+  };
+
+  function fallbackExecCopy(txt) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = String(txt);
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    } catch (_e) {}
+  }
+
+  window.copyPcCheatSheet = function() {
+    const pack = [
+      "【离谱汽车 · 魔搭国内极速轨迹 5 分钟 0 元部署速查包】",
+      "1. 下载部署包：https://github.com/stephenwang1011/lpauto-release （点右上角 Code -> Download ZIP 解压，取 lp-tracker-ms 文件夹共10个文件）",
+      "2. 魔搭一键创建：https://www.modelscope.cn/studios/create?template=quick （先在个人中心绑阿里云免费实名；选免费CPU + 体验公开代码不可见，上传 lp-tracker-ms 文件夹；在「设置 -> 密文变量」新增 API_SECRET=自定义12位以上密码，重启上线；点展示框右上角 ↗ 独立窗口拿 https://xxx.ms.show 直连域名）",
+      "3. UptimeRobot保活：https://uptimerobot.com （Monitoring -> +New，顶部类型框必改选第2项 Keyword monitoring，URL 填 https://你的域名.ms.show/health ，关键词填 leapauto-tracker ，右侧条件框必改选 Start incident when keyword does not exist ，间隔 5m 保存变绿灯 Up）",
+      "4. 回到手机 App「设置 -> 动态轨迹服务配置」选「魔搭(推荐)」，填 .ms.show 地址（令牌留空）和 API_SECRET -> 保存测试 -> 同步凭据即可！"
+    ].join("\n");
+    window.copyTxt(pack, "✅ 电脑端部署速查包已复制！去微信粘贴发给电脑即可");
+  };
+
+  window.copyAiPrompt = function() {
+    const txt = document.getElementById("aiPromptMs").innerText;
+    window.copyTxt(txt, "🤖 AI 自动部署提示词已复制！替换前两行令牌和密码后发给 AI 即可");
+  };
+
+  document.getElementById("gTabs").addEventListener("click", function(ev) {
+    const btn = ev.target.closest(".g-tab");
+    if (!btn) return;
+    const targetId = btn.getAttribute("data-pane");
+    document.querySelectorAll(".g-tab").forEach(function(b) { b.classList.toggle("active", b === btn); });
+    document.querySelectorAll(".tab-pane").forEach(function(p) { p.classList.toggle("active", p.id === targetId); });
+  });
+
+  document.querySelectorAll(".faq-q").forEach(function(btn) {
+    btn.addEventListener("click", function() { btn.parentElement.classList.toggle("open"); });
+  });
+})();
+</script>
+</body>
+</html>

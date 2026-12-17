@@ -467,6 +467,7 @@ class TelemetrySample:
     lr_pressure_kpa: Optional[float] = None
     rr_pressure_kpa: Optional[float] = None
     min_battery_temp_c: Optional[float] = None
+    charging_power_kw: Optional[float] = None
 
 
 def _find_object(root: Any, predicate: Callable[[Dict[str, Any]], bool]) -> Optional[Dict[str, Any]]:
@@ -658,6 +659,7 @@ def parse_telemetry(
         lr_pressure_kpa=lr_pressure_kpa,
         rr_pressure_kpa=rr_pressure_kpa,
         min_battery_temp_c=min_battery_temp_c,
+        charging_power_kw=round(power_kw, 3) if (power_kw is not None and power_kw >= 0.0) else None,
     )
 
 

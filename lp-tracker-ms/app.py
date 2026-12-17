@@ -1,0 +1,372 @@
+"""魔搭创空间 ModelScope Studios (Docker + FastAPI + Gradio) 一键部署主入口。
+
+架构与安全设计：
+1. 固定监听 0.0.0.0:7860（遵循魔搭 Docker 创空间规范，避开平台占用的 8080 端口）；
+2. 零外部数据库依赖：未显式设置 DATABASE_URL 时，自动挂载魔搭运行时持久化目录
+   `/mnt/workspace/leapauto-tracker.db`（本地 SQLite WAL 模式，0 跨国网络延迟）；
+3. 业务鉴权完全通过自定义头 `X-Tracker-Secret`（恒定时间比对 + 防爆破限流），不占用魔搭保留的
+   `Authorization` / `X-modelscope-*` / `X-studio-*` 请求头；
+4. `/health` 同时支持 GET 与 HEAD，免密仅返回存活状态，完美兼容 UptimeRobot 免费 5 分钟保活。
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import logging
+import os
+from pathlib import Path
+import signal
+import sys
+from typing import Any, Dict, List, Optional, Tuple
+
+os.environ["GRADIO_SSR_MODE"] = "False"
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+
+from db import TrackerDatabase, normalize_database_url
+from leap_client import LeapApiError
+from poller import BackgroundTrackPoller, PollerConfig
+from service import TrackerService, extract_client_ip
+from web_ui import render_dashboard_html, render_deploy_guide_html
+
+logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s")
+logger = logging.getLogger("leapauto-tracker-ms")
+
+DEFAULT_MS_WORKSPACE_DIR = "/mnt/workspace"
+DEFAULT_MS_DB_FILENAME = "leapauto-tracker.db"
+
+
+def _build_sqlite_file_url(file_path: Path) -> str:
+    posix = file_path.resolve().as_posix()
+    if posix.startswith("/"):
+        return "sqlite:////" + posix.lstrip("/")
+    return "sqlite:///" + posix
+
+
+def resolve_database_url(
+    raw_env_url: Optional[str] = None,
+    workspace_dir: str = DEFAULT_MS_WORKSPACE_DIR,
+    fallback_local_dir: str = "./data",
+) -> Tuple[str, bool]:
+    """解析魔搭创空间数据库连接串（返回 `(database_url, using_ephemeral_fallback)`）：
+    1. 若显式配置了 DATABASE_URL，优先采用用户配置（支持自定义 SQLite 路径或外部 PostgreSQL）；
+    2. 若未配置且检测到魔搭持久化卷 `/mnt/workspace` 存在且可写，默认使用 `sqlite:////mnt/workspace/leapauto-tracker.db`；
+    3. 本地调试无 `/mnt/workspace` 时回退至 `./data/leapauto-tracker.db`，并返回 `using_ephemeral_fallback=True`。
+    """
+    explicit = normalize_database_url(raw_env_url or "")
+    if explicit:
+        return explicit, False
+
+    ws_path = Path(workspace_dir)
+    if ws_path.is_dir() and os.access(str(ws_path), os.W_OK):
+        return _build_sqlite_file_url(ws_path / DEFAULT_MS_DB_FILENAME), False
+
+    local_dir = Path(fallback_local_dir)
+    local_dir.mkdir(parents=True, exist_ok=True)
+    return _build_sqlite_file_url(local_dir / DEFAULT_MS_DB_FILENAME), True
+
+
+class ImportSessionRequest(BaseModel):
+    raw_auth: str
+    phone: str = ""
+    vin: str = ""
+
+
+class PollerControlRequest(BaseModel):
+    paused: bool
+
+
+class PollerBoostRequest(BaseModel):
+    duration_sec: int = 300
+    reason: str = "app_open"
+
+
+class ChargeLedgerSyncRequest(BaseModel):
+    vin: str = ""
+    anchor: Optional[Dict[str, Any]] = None
+    cycles: Optional[List[Dict[str, Any]]] = None
+    pricing: Optional[Dict[str, Any]] = None
+    limit: int = 2000
+
+
+class TripLocationsUpdateRequest(BaseModel):
+    vin: str = ""
+    items: List[Dict[str, Any]] = []
+
+
+class VehicleProfileSyncRequest(BaseModel):
+    vin: str = ""
+    profile: Optional[Dict[str, Any]] = None
+
+
+class PeerConfigRequest(BaseModel):
+    enabled: bool = True
+    peer_url: str = ""
+    peer_api_secret: str = ""
+    peer_gateway_token: str = ""
+
+
+class PeerSyncRequest(BaseModel):
+    direction: str = "both"
+    full: bool = False
+    vin: str = ""
+
+
+def build_fastapi_app(service: TrackerService) -> FastAPI:
+    app = FastAPI(
+        title="LeapAuto Private Cloud Tracker (ModelScope)",
+        version="1.1.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    def require_secret(
+        request: Request,
+        x_tracker_secret: Optional[str] = Header(default=None),
+    ) -> None:
+        client_key = extract_client_ip(
+            request.headers.get("x-forwarded-for"),
+            request.client.host if request.client else "unknown",
+        )
+        locked, retry_sec = service.rate_limiter.is_locked(client_key)
+        if locked:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many failed authentication attempts, retry after {retry_sec}s",
+                headers={"Retry-After": str(retry_sec)},
+            )
+        if not service.check_secret(x_tracker_secret or ""):
+            now_locked, wait_sec = service.rate_limiter.record_failure(client_key)
+            if now_locked:
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Too many failed authentication attempts, retry after {wait_sec}s",
+                    headers={"Retry-After": str(wait_sec)},
+                )
+            raise HTTPException(status_code=401, detail="Invalid or missing X-Tracker-Secret")
+        service.rate_limiter.record_success(client_key)
+
+    @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
+    def web_dashboard() -> HTMLResponse:
+        return HTMLResponse(content=render_dashboard_html("ModelScope Studio"))
+
+    @app.api_route("/guide", methods=["GET", "HEAD"], response_class=HTMLResponse)
+    def web_deploy_guide() -> HTMLResponse:
+        return HTMLResponse(content=render_deploy_guide_html())
+
+    @app.api_route("/health", methods=["GET", "HEAD"])
+    def health() -> Dict[str, str]:
+        return {"status": "ok", "service": "leapauto-tracker"}
+
+    @app.get("/api/status", dependencies=[Depends(require_secret)])
+    def api_status() -> Dict[str, Any]:
+        return service.get_status()
+
+    @app.get("/api/trips", dependencies=[Depends(require_secret)])
+    def api_trips(
+        vin: Optional[str] = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=500),
+        before_start_ms: Optional[int] = Query(default=None, ge=1),
+    ) -> Dict[str, Any]:
+        return service.list_trips(vin=vin, limit=limit, before_start_ms=before_start_ms)
+
+    @app.delete("/api/trips/{trip_id}", dependencies=[Depends(require_secret)])
+    def api_delete_trip(trip_id: int) -> Dict[str, Any]:
+        return service.delete_trip(trip_id)
+
+    @app.post("/api/trips/{trip_id}/delete", dependencies=[Depends(require_secret)])
+    def api_delete_trip_post(trip_id: int) -> Dict[str, Any]:
+        return service.delete_trip(trip_id)
+
+    @app.get("/api/tracks", dependencies=[Depends(require_secret)])
+    def api_tracks(
+        trip_id: Optional[int] = Query(default=None),
+        vin: Optional[str] = Query(default=None),
+        start_ms: Optional[int] = Query(default=None),
+        end_ms: Optional[int] = Query(default=None),
+        pad_ms: int = Query(default=60_000, ge=0, le=600_000),
+        after_ts_ms: Optional[int] = Query(default=None, ge=0),
+    ) -> Dict[str, Any]:
+        return service.query_tracks(
+            trip_id=trip_id,
+            vin=vin,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            pad_ms=pad_ms,
+            after_ts_ms=after_ts_ms,
+        )
+
+    @app.post("/api/session/import", dependencies=[Depends(require_secret)])
+    def api_import_session(req: ImportSessionRequest) -> Dict[str, Any]:
+        try:
+            return service.import_session(req.raw_auth, phone=req.phone, vin=req.vin)
+        except (ValueError, LeapApiError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/session/clear", dependencies=[Depends(require_secret)])
+    def api_clear_session() -> Dict[str, Any]:
+        return service.clear_session()
+
+    @app.post("/api/poll/once", dependencies=[Depends(require_secret)])
+    def api_poll_once() -> Dict[str, Any]:
+        return service.poller.poll_once()
+
+    @app.post("/api/poller/control", dependencies=[Depends(require_secret)])
+    def api_poller_control(req: PollerControlRequest) -> Dict[str, Any]:
+        service.poller.set_paused(req.paused)
+        return {"ok": True, "paused": service.poller.is_paused()}
+
+    @app.post("/api/poller/boost", dependencies=[Depends(require_secret)])
+    def api_poller_boost(req: PollerBoostRequest) -> Dict[str, Any]:
+        return service.poller.activate_boost(duration_sec=req.duration_sec, reason=req.reason)
+
+    @app.get("/api/charge-ledger", dependencies=[Depends(require_secret)])
+    def api_get_charge_ledger(
+        vin: Optional[str] = Query(default=None),
+        limit: int = Query(default=2000, ge=1, le=2000),
+    ) -> Dict[str, Any]:
+        return service.get_charge_ledger(vin=vin, limit=limit)
+
+    @app.post("/api/charge-ledger/sync", dependencies=[Depends(require_secret)])
+    def api_sync_charge_ledger(req: ChargeLedgerSyncRequest) -> Dict[str, Any]:
+        try:
+            return service.sync_charge_ledger(
+                vin=req.vin,
+                anchor=req.anchor,
+                cycles=req.cycles,
+                pricing=req.pricing,
+                limit=req.limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/trips/locations", dependencies=[Depends(require_secret)])
+    def api_update_trip_locations(req: TripLocationsUpdateRequest) -> Dict[str, Any]:
+        return service.update_trip_locations(vin=req.vin, items=req.items)
+
+    @app.get("/api/vehicle-profile", dependencies=[Depends(require_secret)])
+    def api_get_vehicle_profile(vin: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+        return service.get_vehicle_profile(vin=vin)
+
+    @app.post("/api/vehicle-profile/sync", dependencies=[Depends(require_secret)])
+    def api_sync_vehicle_profile(req: VehicleProfileSyncRequest) -> Dict[str, Any]:
+        try:
+            return service.sync_vehicle_profile(vin=req.vin, profile=req.profile)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/parked-drains", dependencies=[Depends(require_secret)])
+    def api_list_parked_drains(
+        vin: Optional[str] = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=200),
+    ) -> Dict[str, Any]:
+        return service.list_parked_drains(vin=vin, limit=limit)
+
+    @app.get("/api/health-snapshots", dependencies=[Depends(require_secret)])
+    def api_list_health_snapshots(
+        vin: Optional[str] = Query(default=None),
+        limit: int = Query(default=90, ge=1, le=120),
+    ) -> Dict[str, Any]:
+        return service.list_health_snapshots(vin=vin, limit=limit)
+
+    @app.post("/api/peer/config", dependencies=[Depends(require_secret)])
+    def api_configure_peer(req: PeerConfigRequest) -> Dict[str, Any]:
+        try:
+            return service.configure_peer(
+                enabled=req.enabled,
+                peer_url=req.peer_url,
+                peer_api_secret=req.peer_api_secret,
+                peer_gateway_token=req.peer_gateway_token,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/peer/export", dependencies=[Depends(require_secret)])
+    def api_peer_export(
+        vin: Optional[str] = Query(default=None),
+        since_updated_ms: int = Query(default=0, ge=0),
+        before_start_ms: Optional[int] = Query(default=None, ge=1),
+        limit_trips: int = Query(default=50, ge=1, le=100),
+        include_aux: int = Query(default=1),
+    ) -> Dict[str, Any]:
+        return service.export_peer_bundle(
+            vin=vin,
+            since_updated_ms=since_updated_ms,
+            before_start_ms=before_start_ms,
+            limit_trips=limit_trips,
+            include_aux=(include_aux != 0),
+        )
+
+    @app.post("/api/peer/import", dependencies=[Depends(require_secret)])
+    def api_peer_import(bundle: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return service.import_peer_bundle(bundle)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/peer/sync", dependencies=[Depends(require_secret)])
+    def api_peer_sync(req: PeerSyncRequest) -> Dict[str, Any]:
+        try:
+            return service.sync_with_peer(direction=req.direction, full=req.full, vin=req.vin or None)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return app
+
+
+def create_runtime() -> Tuple[FastAPI, BackgroundTrackPoller]:
+    api_secret = os.getenv("API_SECRET", "").strip()
+    if len(api_secret) < 8:
+        raise RuntimeError("环境变量 API_SECRET 未设置或长度不足 8 位，请在魔搭创空间「设置 → 环境变量」中配置并重启创空间")
+
+    database_url, is_fallback = resolve_database_url(os.getenv("DATABASE_URL", ""))
+    if is_fallback:
+        logger.warning(
+            "未检测到 /mnt/workspace 持久化挂载目录，已回退使用本地目录数据库（若在魔搭创空间运行，请确认创空间持久化卷状态）"
+        )
+    else:
+        db_kind = "SQLite (/mnt/workspace)" if database_url.startswith("sqlite://") else "PostgreSQL"
+        logger.info("Using persistent tracker database backend: %s", db_kind)
+
+    logger.info("Initializing LeapAuto tracker database schema...")
+    db = TrackerDatabase(database_url=database_url, api_secret=api_secret)
+    db.init_schema()
+    poller = BackgroundTrackPoller(db=db, config=PollerConfig.from_env())
+    service = TrackerService(db=db, poller=poller, api_secret=api_secret)
+
+    fastapi_app = build_fastapi_app(service)
+    logger.info("LeapAuto ModelScope tracker runtime ready (Web Cockpit UI enabled).")
+    return fastapi_app, poller
+
+
+def main() -> None:
+    import uvicorn
+
+    app, poller = create_runtime()
+    poller.start()
+
+    def _handle_shutdown(_signum, _frame):
+        poller.stop()
+        poller.db.close()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _handle_shutdown)
+    signal.signal(signal.SIGINT, _handle_shutdown)
+
+    port = int(os.getenv("PORT") or os.getenv("GRADIO_SERVER_PORT") or "7860")
+    logger.info("Starting uvicorn on 0.0.0.0:%s", port)
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=port,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )
+
+
+if __name__ == "__main__":
+    main()

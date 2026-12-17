@@ -27,12 +27,14 @@ except ImportError:
     spaces = None
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from db import TrackerDatabase
 from leap_client import LeapApiError
 from poller import BackgroundTrackPoller, PollerConfig
 from service import TrackerService, extract_client_ip
+from web_ui import render_dashboard_html, render_deploy_guide_html
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s")
 logger = logging.getLogger("leapauto-tracker")
@@ -79,6 +81,19 @@ class VehicleProfileSyncRequest(BaseModel):
     profile: Optional[Dict[str, Any]] = None
 
 
+class PeerConfigRequest(BaseModel):
+    enabled: bool = True
+    peer_url: str = ""
+    peer_api_secret: str = ""
+    peer_gateway_token: str = ""
+
+
+class PeerSyncRequest(BaseModel):
+    direction: str = "both"
+    full: bool = False
+    vin: str = ""
+
+
 def build_fastapi_app(service: TrackerService) -> FastAPI:
     app = FastAPI(
         title="LeapAuto Trajectory Tracker API",
@@ -115,7 +130,15 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
             raise HTTPException(status_code=401, detail="Invalid or missing X-Tracker-Secret")
         service.rate_limiter.record_success(client_key)
 
-    @app.get("/health")
+    @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
+    def web_dashboard() -> HTMLResponse:
+        return HTMLResponse(content=render_dashboard_html("Hugging Face Space"))
+
+    @app.api_route("/guide", methods=["GET", "HEAD"], response_class=HTMLResponse)
+    def web_deploy_guide() -> HTMLResponse:
+        return HTMLResponse(content=render_deploy_guide_html())
+
+    @app.api_route("/health", methods=["GET", "HEAD"])
     def health() -> Dict[str, str]:
         return {"status": "ok", "service": "leapauto-tracker"}
 
@@ -126,12 +149,17 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
     @app.get("/api/trips", dependencies=[Depends(require_secret)])
     def api_trips(
         vin: Optional[str] = Query(default=None),
-        limit: int = Query(default=50, ge=1, le=200),
+        limit: int = Query(default=50, ge=1, le=500),
+        before_start_ms: Optional[int] = Query(default=None, ge=1),
     ) -> Dict[str, Any]:
-        return service.list_trips(vin=vin, limit=limit)
+        return service.list_trips(vin=vin, limit=limit, before_start_ms=before_start_ms)
 
     @app.delete("/api/trips/{trip_id}", dependencies=[Depends(require_secret)])
     def api_delete_trip(trip_id: int) -> Dict[str, Any]:
+        return service.delete_trip(trip_id)
+
+    @app.post("/api/trips/{trip_id}/delete", dependencies=[Depends(require_secret)])
+    def api_delete_trip_post(trip_id: int) -> Dict[str, Any]:
         return service.delete_trip(trip_id)
 
     @app.get("/api/tracks", dependencies=[Depends(require_secret)])
@@ -158,6 +186,10 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
             return service.import_session(req.raw_auth, phone=req.phone, vin=req.vin)
         except (ValueError, LeapApiError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/session/clear", dependencies=[Depends(require_secret)])
+    def api_clear_session() -> Dict[str, Any]:
+        return service.clear_session()
 
     @app.post("/api/poll/once", dependencies=[Depends(require_secret)])
     def api_poll_once() -> Dict[str, Any]:
@@ -221,110 +253,49 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
     ) -> Dict[str, Any]:
         return service.list_health_snapshots(vin=vin, limit=limit)
 
-    return app
-
-
-def build_gradio_blocks(service: TrackerService):
-    import gradio as gr
-
-    def _guard(secret: str) -> Optional[str]:
-        locked, retry_sec = service.rate_limiter.is_locked("gradio_ui")
-        if locked:
-            return f"❌ 密码连续错误次数过多，请等待 {retry_sec} 秒后再试"
-        if not service.check_secret(secret):
-            now_locked, wait_sec = service.rate_limiter.record_failure("gradio_ui")
-            if now_locked:
-                return f"❌ 密码连续错误次数过多，已临时锁定 {wait_sec} 秒"
-            return "❌ 管理密码（API_SECRET）不正确，拒绝访问"
-        service.rate_limiter.record_success("gradio_ui")
-        return None
-
-    def ui_status(secret: str) -> str:
-        err = _guard(secret)
-        if err:
-            return err
-        return json.dumps(service.get_status(), ensure_ascii=False, indent=2)
-
-    def ui_import(secret: str, raw_auth: str, phone: str, vin: str) -> str:
-        err = _guard(secret)
-        if err:
-            return err
+    @app.post("/api/peer/config", dependencies=[Depends(require_secret)])
+    def api_configure_peer(req: PeerConfigRequest) -> Dict[str, Any]:
         try:
-            res = service.import_session(raw_auth, phone=phone, vin=vin)
-            return "✅ 凭据导入并验证成功：\n" + json.dumps(res, ensure_ascii=False, indent=2)
-        except Exception as exc:
-            return f"❌ 导入失败：{exc}"
-
-    def ui_poll_once(secret: str) -> str:
-        err = _guard(secret)
-        if err:
-            return err
-        res = service.poller.poll_once()
-        return json.dumps(res, ensure_ascii=False, indent=2)
-
-    def ui_toggle_pause(secret: str, pause: bool) -> str:
-        err = _guard(secret)
-        if err:
-            return err
-        service.poller.set_paused(pause)
-        return "✅ 已暂停自动采集" if pause else "✅ 已恢复自动采集"
-
-    def ui_clear(secret: str) -> str:
-        err = _guard(secret)
-        if err:
-            return err
-        res = service.clear_session()
-        return "✅ " + res["message"]
-
-    with gr.Blocks() as demo:
-        gr.Markdown(
-            "## 🚗 零跑智控 · 私有云端轨迹服务\n"
-            "所有数据操作与查询均受 `API_SECRET` 保护；原始凭据经加密存储在独立 Neon 数据库中。"
-        )
-        secret_input = gr.Textbox(
-            label="管理密码 (API_SECRET)",
-            type="password",
-            placeholder="请输入你在 HF Secrets 中配置的 API_SECRET",
-        )
-
-        with gr.Row():
-            btn_status = gr.Button("查看运行状态", variant="primary")
-            btn_poll = gr.Button("立即采样一次")
-            btn_pause = gr.Button("暂停采集")
-            btn_resume = gr.Button("恢复采集")
-            btn_clear = gr.Button("清空凭据", variant="stop")
-
-        output_box = gr.Textbox(label="执行结果（已脱敏）", lines=10, interactive=False)
-
-        with gr.Accordion("初始化 / 更新零跑登录凭据（推荐导入共享副账号）", open=False):
-            raw_auth_input = gr.Textbox(
-                label="零跑登录凭据（JSON 或 accountId,token,refreshToken）",
-                lines=1,
-                type="password",
-                placeholder='{"accountId":"...","token":"...","refreshToken":"...","deviceId":"..."}',
+            return service.configure_peer(
+                enabled=req.enabled,
+                peer_url=req.peer_url,
+                peer_api_secret=req.peer_api_secret,
+                peer_gateway_token=req.peer_gateway_token,
             )
-            with gr.Row():
-                phone_input = gr.Textbox(label="手机号（可选，用于旧 Token 兜底续期）", type="password")
-                vin_input = gr.Textbox(label="指定 VIN（可选，默认首辆车）")
-            btn_import = gr.Button("导入并验证凭据", variant="primary")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        btn_status.click(ui_status, inputs=[secret_input], outputs=[output_box])
-        btn_poll.click(ui_poll_once, inputs=[secret_input], outputs=[output_box])
-        btn_pause.click(lambda s: ui_toggle_pause(s, True), inputs=[secret_input], outputs=[output_box])
-        btn_resume.click(lambda s: ui_toggle_pause(s, False), inputs=[secret_input], outputs=[output_box])
-        btn_clear.click(ui_clear, inputs=[secret_input], outputs=[output_box])
-        btn_import.click(
-            ui_import,
-            inputs=[secret_input, raw_auth_input, phone_input, vin_input],
-            outputs=[output_box],
+    @app.get("/api/peer/export", dependencies=[Depends(require_secret)])
+    def api_peer_export(
+        vin: Optional[str] = Query(default=None),
+        since_updated_ms: int = Query(default=0, ge=0),
+        before_start_ms: Optional[int] = Query(default=None, ge=1),
+        limit_trips: int = Query(default=50, ge=1, le=100),
+        include_aux: int = Query(default=1),
+    ) -> Dict[str, Any]:
+        return service.export_peer_bundle(
+            vin=vin,
+            since_updated_ms=since_updated_ms,
+            before_start_ms=before_start_ms,
+            limit_trips=limit_trips,
+            include_aux=(include_aux != 0),
         )
 
-        # 满足 HF ZeroGPU 启动事件扫描，按钮不可见且不消耗任何 GPU 配额
-        hidden_gpu_btn = gr.Button("noop", visible=False)
-        hidden_gpu_out = gr.Textbox(visible=False)
-        hidden_gpu_btn.click(_zerogpu_noop, inputs=[], outputs=[hidden_gpu_out])
+    @app.post("/api/peer/import", dependencies=[Depends(require_secret)])
+    def api_peer_import(bundle: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return service.import_peer_bundle(bundle)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    return demo
+    @app.post("/api/peer/sync", dependencies=[Depends(require_secret)])
+    def api_peer_sync(req: PeerSyncRequest) -> Dict[str, Any]:
+        try:
+            return service.sync_with_peer(direction=req.direction, full=req.full, vin=req.vin or None)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return app
 
 
 def create_runtime() -> tuple[FastAPI, BackgroundTrackPoller]:
@@ -343,10 +314,18 @@ def create_runtime() -> tuple[FastAPI, BackgroundTrackPoller]:
     service = TrackerService(db=db, poller=poller, api_secret=api_secret)
 
     fastapi_app = build_fastapi_app(service)
-    import gradio as gr
+    # 首页 "/" 已直出自包含 Web 智能座舱行程轨迹与充电工作台；
+    # 若运行在 HF ZeroGPU 环境（预装 gradio + spaces），仅将不可见 GPU 探针块挂载于子路径 /_gradio 以兼容平台启动扫描
+    try:
+        import gradio as gr
 
-    demo = build_gradio_blocks(service)
-    mounted_app = gr.mount_gradio_app(fastapi_app, demo, path="/", ssr_mode=False)
+        with gr.Blocks() as gpu_shim:
+            hidden_gpu_btn = gr.Button("noop", visible=False)
+            hidden_gpu_out = gr.Textbox(visible=False)
+            hidden_gpu_btn.click(_zerogpu_noop, inputs=[], outputs=[hidden_gpu_out])
+        mounted_app = gr.mount_gradio_app(fastapi_app, gpu_shim, path="/_gradio", ssr_mode=False)
+    except Exception:
+        mounted_app = fastapi_app
     logger.info("LeapAuto tracker runtime ready.")
     return mounted_app, poller
 

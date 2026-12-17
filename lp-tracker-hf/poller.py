@@ -10,12 +10,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import threading
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
@@ -32,12 +33,59 @@ from leap_client import (
 )
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
+CHARGE_SLICE_BUCKET_MS = 5 * 60_000  # 5 分钟对齐时间轴切片（兼容所有 15/30/60 分钟分时电价节点）
+MAX_CHARGE_STEP_INTEGRATION_MS = 30 * 60_000
+MIN_ACTIVE_CHARGING_POWER_KW = 0.30
+
+
+def distribute_energy_into_5m_buckets(
+    buckets: Dict[int, List[float]],
+    start_ms: int,
+    end_ms: int,
+    delta_kwh: float,
+) -> None:
+    """将时间区间 [start_ms, end_ms] 内充入的电量按重叠毫秒比例切入 5 分钟分桶，并保留桶内真实有效起止边界。"""
+    if delta_kwh <= 0.0 or end_ms <= start_ms or start_ms <= 0:
+        return
+    total_ms = end_ms - start_ms
+    cursor = start_ms
+    while cursor < end_ms:
+        b_start = (cursor // CHARGE_SLICE_BUCKET_MS) * CHARGE_SLICE_BUCKET_MS
+        b_end = min(end_ms, b_start + CHARGE_SLICE_BUCKET_MS)
+        step = max(1, b_end - cursor)
+        part_kwh = delta_kwh * (float(step) / float(total_ms))
+        existing = buckets.get(b_start)
+        if existing is None:
+            buckets[b_start] = [float(cursor), float(b_end), part_kwh]
+        else:
+            existing[0] = min(existing[0], float(cursor))
+            existing[1] = max(existing[1], float(b_end))
+            existing[2] = existing[2] + part_kwh
+        cursor = b_end
+
+
+def export_energy_slices(buckets: Dict[int, List[float]], max_buckets: int = 288) -> List[Dict[str, Any]]:
+    """导出按时间升序排列的紧凑 5 分钟电量切片数组（首尾半桶保留精确有效起止毫秒，避免窗口二次裁剪打折）。"""
+    if not buckets:
+        return []
+    out: List[Dict[str, Any]] = []
+    for b_start in sorted(buckets.keys()):
+        entry = buckets[b_start]
+        s_ms = int(entry[0])
+        e_ms = max(s_ms + 1_000, int(entry[1]))
+        val = round(float(entry[2]), 4)
+        if val >= 0.0005:
+            out.append({"s": s_ms, "e": e_ms, "kwh": val})
+    if len(out) > max_buckets:
+        out = out[-max_buckets:]
+    return out
 
 
 @dataclass
 class PollerConfig:
     driving_interval_sec: int = 15
     standby_interval_sec: int = 30
+    charging_interval_sec: int = 90
     parked_interval_sec: int = 90
     night_parked_interval_sec: int = 600
     night_start_minute: int = 23 * 60 + 30  # 23:30 Asia/Shanghai
@@ -74,6 +122,7 @@ class PollerConfig:
         return cls(
             driving_interval_sec=_env_int("POLL_DRIVING_SEC", 15, 5, 120),
             standby_interval_sec=_env_int("POLL_STANDBY_SEC", 30, 10, 300),
+            charging_interval_sec=_env_int("POLL_CHARGING_SEC", 90, 30, 600),
             parked_interval_sec=_env_int("POLL_PARKED_SEC", 90, 30, 1800),
             night_parked_interval_sec=_env_int("POLL_NIGHT_PARKED_SEC", 600, 60, 3600),
             parked_jitter_ratio=_env_float("POLL_JITTER_RATIO", 0.15, 0.0, 0.40),
@@ -149,7 +198,205 @@ class TripSegmentProcessor:
         self._charge_watch_by_vin: Dict[str, Dict[str, Any]] = {}
         self._parked_watch_by_vin: Dict[str, Dict[str, Any]] = {}
         self._last_health_snap_by_vin: Dict[str, Tuple[str, bool, Optional[float]]] = {}
+        self._resumed_vins: set[str] = set()
         self._boost_until_ms: int = 0
+
+    def _ensure_runtime_watches_resumed(
+        self,
+        vin: str,
+        event_ts: int,
+        cur_mileage: Optional[float],
+        cur_charge_state: Optional[int],
+    ) -> None:
+        """进程冷启动/重部署后首次收到该 VIN 采样时，一次性恢复停机前暂存或未完结的充电切片与驻车掉电监控（日常轮询 0 额外查库）。"""
+        if not vin or vin in self._resumed_vins:
+            return
+        db_access_ok = True
+
+        # 1. 恢复活跃充电监控（优先从优雅停机快照恢复，硬崩溃时兜底从库内 is_in_progress 充电周期恢复）
+        if vin not in self._charge_watch_by_vin:
+            restored_cw: Optional[Dict[str, Any]] = None
+            raw_cw = ""
+            try:
+                raw_cw = self.db.get_meta(f"runtime_charge_watch_{vin}", "")
+                if raw_cw:
+                    self.db.set_meta(f"runtime_charge_watch_{vin}", "")
+            except Exception:
+                db_access_ok = False
+                raw_cw = ""
+
+            if raw_cw:
+                try:
+                    cw = json.loads(raw_cw)
+                    last_ts = int(cw.get("last_sample_ts_ms") or 0)
+                    odo = float(cw.get("anchor_mileage_km") or 0.0)
+                    if (
+                        odo > 0.0
+                        and 0 <= (event_ts - last_ts) <= 24 * 3_600_000
+                        and (cur_mileage is None or cur_mileage <= 0.0 or abs(cur_mileage - odo) <= 0.8)
+                    ):
+                        raw_b = cw.get("slice_buckets") or {}
+                        buckets: Dict[int, List[float]] = {}
+                        for k_str, v_arr in raw_b.items():
+                            if isinstance(v_arr, list) and len(v_arr) == 3:
+                                buckets[int(k_str)] = [float(v_arr[0]), float(v_arr[1]), float(v_arr[2])]
+                        cw["slice_buckets"] = buckets
+                        restored_cw = cw
+                except Exception:
+                    restored_cw = None
+
+            if restored_cw is None:
+                try:
+                    ledger = self.db.get_charge_ledger(vin, max_cycles=1)
+                    anchor = ledger.get("anchor")
+                    cycles = ledger.get("cycles") or []
+                    top_c = cycles[0] if cycles else None
+                    if top_c and (top_c.get("is_in_progress") or (anchor and anchor.get("is_in_progress"))):
+                        c_end = int(top_c.get("end_time_ms") or 0)
+                        odo_val = top_c.get("anchor_odometer_km") or (anchor.get("anchor_mileage_km") if anchor else None)
+                        if (
+                            odo_val is not None
+                            and float(odo_val) > 0.0
+                            and 0 <= (event_ts - c_end) <= 18 * 3_600_000
+                            and (cur_mileage is None or cur_mileage <= 0.0 or abs(cur_mileage - float(odo_val)) <= 0.8)
+                        ):
+                            buckets = {}
+                            for sl in top_c.get("energy_slices") or []:
+                                s_ms, e_ms, kwh = int(sl["s"]), int(sl["e"]), float(sl["kwh"])
+                                b_key = (s_ms // CHARGE_SLICE_BUCKET_MS) * CHARGE_SLICE_BUCKET_MS
+                                prev_b = buckets.get(b_key)
+                                if prev_b is None:
+                                    buckets[b_key] = [float(s_ms), float(e_ms), kwh]
+                                else:
+                                    prev_b[0] = min(prev_b[0], float(s_ms))
+                                    prev_b[1] = max(prev_b[1], float(e_ms))
+                                    prev_b[2] += kwh
+                            s_soc = float(top_c["start_soc"]) if top_c.get("start_soc") is not None else float(top_c.get("end_soc") or 0.0)
+                            e_soc = float(top_c["end_soc"]) if top_c.get("end_soc") is not None else s_soc
+                            restored_cw = {
+                                "anchor_mileage_km": float(odo_val),
+                                "start_ts_ms": int(top_c["start_time_ms"]),
+                                "last_end_ts_ms": c_end,
+                                "start_soc": s_soc,
+                                "max_soc": e_soc,
+                                "is_fast_charge": bool(top_c.get("is_fast_charge")),
+                                "in_progress": True,
+                                "last_persisted_soc": e_soc,
+                                "last_persisted_state": 1,
+                                "last_sample_ts_ms": c_end,
+                                "last_sample_state": 1,
+                                "last_sample_power_kw": None,
+                                "last_sample_soc": e_soc,
+                                "slice_buckets": buckets,
+                            }
+                except Exception:
+                    db_access_ok = False
+                    restored_cw = None
+
+            if restored_cw is not None:
+                self._charge_watch_by_vin[vin] = restored_cw
+
+        # 2. 恢复长时锁车驻车掉电与哨兵监控快照
+        if vin not in self._parked_watch_by_vin:
+            raw_pw = ""
+            try:
+                raw_pw = self.db.get_meta(f"runtime_parked_watch_{vin}", "")
+                if raw_pw:
+                    self.db.set_meta(f"runtime_parked_watch_{vin}", "")
+            except Exception:
+                db_access_ok = False
+                raw_pw = ""
+
+            if raw_pw:
+                try:
+                    pw = json.loads(raw_pw)
+                    last_ts = int(pw.get("last_ts_ms") or 0)
+                    odo_prev = pw.get("odometer_km")
+                    if (
+                        last_ts > 0
+                        and 0 <= (event_ts - last_ts) <= 72 * 3_600_000
+                        and (
+                            odo_prev is None
+                            or cur_mileage is None
+                            or cur_mileage <= 0.0
+                            or abs(cur_mileage - float(odo_prev)) <= 0.8
+                        )
+                    ):
+                        self._parked_watch_by_vin[vin] = pw
+                except Exception:
+                    pass
+
+        if db_access_ok:
+            self._resumed_vins.add(vin)
+
+    def flush_runtime_watches(self) -> None:
+        """收到 SIGTERM / 停机重启前，将内存中尚未刷盘的充电切片与驻车掉电状态无损持久化，防止容器重部署丢失半途数据。"""
+        for vin, watch in list(self._charge_watch_by_vin.items()):
+            try:
+                serializable = dict(watch)
+                raw_b = watch.get("slice_buckets") or {}
+                serializable["slice_buckets"] = {str(k): list(v) for k, v in raw_b.items()}
+                self.db.set_meta(f"runtime_charge_watch_{vin}", json.dumps(serializable, separators=(",", ":")))
+
+                slices_out = export_energy_slices(raw_b)
+                measured_sum = round(sum(float(x["kwh"]) for x in slices_out), 2)
+                soc_gain = max(0.0, float(watch.get("max_soc") or 0.0) - float(watch.get("start_soc") or 0.0))
+                prev_s = self._last_sample_by_vin.get(vin)
+                custom_cap = self.db.get_cached_battery_capacity_kwh(vin)
+                cap = (
+                    custom_cap
+                    if (custom_cap is not None and 10.0 <= custom_cap <= 200.0)
+                    else estimate_battery_capacity_kwh(
+                        prev_s.car_type if prev_s else "",
+                        has_fuel=(prev_s.fuel_soc is not None if prev_s else False),
+                    )
+                )
+                eff = 0.94 if bool(watch.get("is_fast_charge")) else 0.92
+                est_kwh = round(((soc_gain / 100.0) * cap) / eff, 2) if soc_gain > 0.0 else 0.0
+                if est_kwh <= 0.0 and measured_sum >= 0.5:
+                    est_kwh = measured_sum
+                already_persisted = float(watch.get("last_persisted_soc") or -1.0) >= 0.0
+                if already_persisted or est_kwh >= 1.5:
+                    in_prog = bool(watch.get("in_progress"))
+                    s_soc = float(watch["start_soc"]) if soc_gain >= 0.5 else None
+                    e_soc = float(watch["max_soc"])
+                    anchor_payload = {
+                        "anchor_mileage_km": float(watch["anchor_mileage_km"]),
+                        "charge_start_ms": int(watch["start_ts_ms"]),
+                        "charge_end_ms": int(watch["last_end_ts_ms"]),
+                        "start_soc": s_soc,
+                        "charged_to_soc": e_soc,
+                        "charged_energy_kwh": max(est_kwh, measured_sum) if max(est_kwh, measured_sum) >= 1.5 else None,
+                        "is_approximate": False,
+                        "is_in_progress": in_prog,
+                    }
+                    cycle_item: Dict[str, Any] = {
+                        "start_time_ms": int(watch["start_ts_ms"]),
+                        "end_time_ms": int(watch["last_end_ts_ms"]),
+                        "is_fast_charge": bool(watch["is_fast_charge"]),
+                        "energy_kwh": max(est_kwh, measured_sum, 0.1),
+                        "energy_estimated": True,
+                        "start_soc": s_soc,
+                        "end_soc": e_soc,
+                        "soc_estimated": in_prog,
+                        "anchor_odometer_km": float(watch["anchor_mileage_km"]),
+                        "is_in_progress": in_prog,
+                    }
+                    if slices_out:
+                        cycle_item["energy_slices"] = slices_out
+                    self.db.sync_charge_ledger(
+                        vin=vin,
+                        anchor=anchor_payload,
+                        cycles=[cycle_item] if max(est_kwh, measured_sum) >= 1.5 else None,
+                    )
+            except Exception:
+                pass
+
+        for vin, pwatch in list(self._parked_watch_by_vin.items()):
+            try:
+                self.db.set_meta(f"runtime_parked_watch_{vin}", json.dumps(pwatch, separators=(",", ":")))
+            except Exception:
+                pass
 
     def activate_boost(self, duration_sec: Optional[int] = None, now_epoch_ms: Optional[int] = None) -> int:
         dur = self.config.boost_duration_sec if duration_sec is None else max(60, min(600, int(duration_sec)))
@@ -483,16 +730,21 @@ class TripSegmentProcessor:
             else:
                 self._parked_since_by_vin.pop(vin, None)
                 self._parked_end_ts_by_vin.pop(vin, None)
-                if sample.vehicle_state == 1:
-                    action = "standby_ready"
-                    next_interval = self.config.standby_interval_sec
-                elif self.is_boost_active(sample.received_at_ms):
+                if self.is_boost_active(sample.received_at_ms):
                     action = "parked_boost"
+                    next_interval = self.config.standby_interval_sec
+                elif sample.charge_state == 1:
+                    action = "charging_active"
+                    next_interval = self.config.charging_interval_sec
+                elif sample.vehicle_state == 1:
+                    action = "standby_ready"
                     next_interval = self.config.standby_interval_sec
                 else:
                     action = "parked_idle"
                     next_interval = resolve_parked_interval_sec(sample.received_at_ms, self.config)
 
+        event_res_ts = sample.received_at_ms if sample.received_at_ms > 0 else sample.ts_ms
+        self._ensure_runtime_watches_resumed(vin, event_res_ts, sample.mileage_km, sample.charge_state)
         self._observe_charge_sample(sample, prev_sample, effective_driving)
         self._observe_parked_drain(sample, effective_driving, active_trip_present=(action in ("trip_started", "point_recorded", "driving_dedup", "driving_invalid_coord", "park_cooldown")))
         self._observe_daily_health_snapshot(sample, effective_driving)
@@ -518,16 +770,32 @@ class TripSegmentProcessor:
         effective_driving: bool,
     ) -> None:
         """在现有轮询中顺带捕获充电总里程锚点与起止 SOC（普通驻车休眠 0 数据库访问，零坐标落库）。"""
-        if (
-            sample.mileage_km is None
-            or sample.mileage_km <= 0.0
-            or sample.soc is None
-            or not (0.0 <= sample.soc <= 100.0)
-        ):
+        if sample.soc is None or not (0.0 <= sample.soc <= 100.0):
             return
 
         vin = sample.vin
         watch = self._charge_watch_by_vin.get(vin)
+        eff_mileage: Optional[float] = (
+            sample.mileage_km
+            if (sample.mileage_km is not None and sample.mileage_km > 0.0)
+            else (
+                float(watch["anchor_mileage_km"])
+                if watch is not None
+                else (
+                    prev_sample.mileage_km
+                    if (
+                        prev_sample is not None
+                        and not prev_sample.is_driving
+                        and prev_sample.mileage_km is not None
+                        and prev_sample.mileage_km > 0.0
+                    )
+                    else None
+                )
+            )
+        )
+        if eff_mileage is None or eff_mileage <= 0.0:
+            return
+
         event_ts = sample.received_at_ms if sample.received_at_ms > 0 else sample.ts_ms
         is_charging_or_completed = (not effective_driving) and (sample.charge_state in (1, 2))
 
@@ -544,42 +812,141 @@ class TripSegmentProcessor:
             eff = 0.94 if is_fast else 0.92
             return round(((soc_gain / 100.0) * cap) / eff, 2)
 
+        def _valid_power(val: Optional[float]) -> Optional[float]:
+            if val is not None and val >= MIN_ACTIVE_CHARGING_POWER_KW:
+                return float(val)
+            return None
+
+        def _integrate_step(w: Dict[str, Any], cur_ts: int, cur_state: Optional[int], cur_power_raw: Optional[float], cur_soc: float) -> None:
+            prev_ts = int(w.get("last_sample_ts_ms") or 0)
+            prev_state = w.get("last_sample_state")
+            prev_power = _valid_power(w.get("last_sample_power_kw"))
+            prev_soc = float(w.get("last_sample_soc") if w.get("last_sample_soc") is not None else cur_soc)
+            cur_power = _valid_power(cur_power_raw)
+            is_fast = bool(w.get("is_fast_charge"))
+            buckets: Dict[int, List[float]] = w.setdefault("slice_buckets", {})
+
+            raw_dt = cur_ts - prev_ts
+            if prev_ts > 0 and raw_dt > 0:
+                dt_ms = min(raw_dt, MAX_CHARGE_STEP_INTEGRATION_MS)
+                soc_delta = max(0.0, cur_soc - prev_soc)
+                if prev_state == 1 and cur_state == 1:
+                    span_start = cur_ts - dt_ms
+                    if prev_power is not None and cur_power is not None:
+                        step_kwh = ((prev_power + cur_power) * 0.5) * (dt_ms / 3_600_000.0)
+                    elif prev_power is not None or cur_power is not None:
+                        p = prev_power if prev_power is not None else cur_power
+                        assert p is not None
+                        step_kwh = p * (dt_ms / 3_600_000.0)
+                    elif soc_delta > 0.0:
+                        step_kwh = _estimate_kwh(soc_delta, is_fast)
+                    else:
+                        step_kwh = 0.0
+                    distribute_energy_into_5m_buckets(buckets, span_start, cur_ts, step_kwh)
+                elif prev_state == 1 and cur_state != 1:
+                    # 从正在充电切换至已充满(2)或拔枪停止：仅对实际停充前的有效尾巴积分，充满未拔枪阶段 0 积分
+                    if prev_power is not None:
+                        if soc_delta > 0.0:
+                            est_tail_kwh = _estimate_kwh(soc_delta, is_fast)
+                            tail_ms = max(1_000, min(dt_ms, int(round((est_tail_kwh / prev_power) * 3_600_000.0))))
+                            step_kwh = prev_power * (tail_ms / 3_600_000.0)
+                        else:
+                            tail_ms = max(1_000, min(dt_ms // 2, 60_000))
+                            step_kwh = (prev_power * 0.5) * (tail_ms / 3_600_000.0)
+                        distribute_energy_into_5m_buckets(buckets, prev_ts, min(cur_ts, prev_ts + tail_ms), step_kwh)
+                    elif soc_delta > 0.0:
+                        step_kwh = _estimate_kwh(soc_delta, is_fast)
+                        distribute_energy_into_5m_buckets(buckets, cur_ts - dt_ms, cur_ts, step_kwh)
+                elif prev_state != 1 and cur_state == 1:
+                    # 从预约等待/暂停进入正式通电：反推真实启动偏移，绝不把预约空等时长摊入前一时段
+                    if cur_power is not None and soc_delta > 0.0:
+                        est_lead_kwh = _estimate_kwh(soc_delta, is_fast)
+                        lead_ms = max(1_000, min(dt_ms, int(round((est_lead_kwh / cur_power) * 3_600_000.0))))
+                        step_kwh = cur_power * (lead_ms / 3_600_000.0)
+                        distribute_energy_into_5m_buckets(buckets, cur_ts - lead_ms, cur_ts, step_kwh)
+                    elif cur_power is not None:
+                        lead_ms = max(1_000, min(dt_ms // 2, 60_000))
+                        step_kwh = cur_power * (lead_ms / 3_600_000.0)
+                        distribute_energy_into_5m_buckets(buckets, cur_ts - lead_ms, cur_ts, step_kwh)
+                    elif soc_delta > 0.0:
+                        step_kwh = _estimate_kwh(soc_delta, is_fast)
+                        distribute_energy_into_5m_buckets(buckets, cur_ts - dt_ms, cur_ts, step_kwh)
+
+            w["last_sample_ts_ms"] = max(prev_ts, cur_ts)
+            w["last_sample_state"] = cur_state
+            w["last_sample_power_kw"] = cur_power_raw
+            w["last_sample_soc"] = cur_soc
+
         if is_charging_or_completed:
-            if watch is None or abs(sample.mileage_km - float(watch["anchor_mileage_km"])) > 0.5:
+            if watch is None or abs(eff_mileage - float(watch["anchor_mileage_km"])) > 0.5:
                 base_soc = sample.soc
                 base_start_ts = event_ts
+                init_buckets: Dict[int, List[float]] = {}
+                is_fast_init = bool(sample.is_fast_charge is True)
                 if (
                     prev_sample is not None
                     and not prev_sample.is_driving
                     and prev_sample.mileage_km is not None
-                    and abs(sample.mileage_km - prev_sample.mileage_km) <= 0.5
+                    and abs(eff_mileage - prev_sample.mileage_km) <= 0.5
                     and prev_sample.soc is not None
                     and 0.0 <= prev_sample.soc <= sample.soc
                 ):
                     base_soc = prev_sample.soc
+                    prev_ev_ts = prev_sample.received_at_ms if prev_sample.received_at_ms > 0 else prev_sample.ts_ms
+                    gap_ms = event_ts - prev_ev_ts
+                    if sample.charge_state == 1 and 0 < gap_ms <= MAX_CHARGE_STEP_INTEGRATION_MS:
+                        cur_p = _valid_power(sample.charging_power_kw)
+                        soc_lead = max(0.0, sample.soc - base_soc)
+                        if cur_p is not None and soc_lead > 0.0:
+                            est_lead_kwh = _estimate_kwh(soc_lead, is_fast_init)
+                            lead_ms = max(1_000, min(gap_ms, int(round((est_lead_kwh / cur_p) * 3_600_000.0))))
+                            base_start_ts = event_ts - lead_ms
+                            distribute_energy_into_5m_buckets(
+                                init_buckets, base_start_ts, event_ts, cur_p * (lead_ms / 3_600_000.0)
+                            )
+                        elif soc_lead > 0.0:
+                            lead_ms = min(gap_ms, 15 * 60_000)
+                            base_start_ts = event_ts - lead_ms
+                            distribute_energy_into_5m_buckets(
+                                init_buckets, base_start_ts, event_ts, _estimate_kwh(soc_lead, is_fast_init)
+                            )
                 watch = {
-                    "anchor_mileage_km": sample.mileage_km,
+                    "anchor_mileage_km": eff_mileage,
                     "start_ts_ms": base_start_ts,
                     "last_end_ts_ms": event_ts,
                     "start_soc": base_soc,
                     "max_soc": sample.soc,
-                    "is_fast_charge": bool(sample.is_fast_charge is True),
+                    "is_fast_charge": is_fast_init,
                     "in_progress": sample.charge_state == 1,
                     "last_persisted_soc": -1.0,
                     "last_persisted_state": None,
+                    "last_sample_ts_ms": event_ts,
+                    "last_sample_state": sample.charge_state,
+                    "last_sample_power_kw": sample.charging_power_kw,
+                    "last_sample_soc": sample.soc,
+                    "slice_buckets": init_buckets,
                 }
                 self._charge_watch_by_vin[vin] = watch
             else:
-                watch["anchor_mileage_km"] = max(float(watch["anchor_mileage_km"]), sample.mileage_km)
-                watch["last_end_ts_ms"] = max(int(watch["last_end_ts_ms"]), event_ts)
-                watch["max_soc"] = max(float(watch["max_soc"]), sample.soc)
-                watch["start_soc"] = min(float(watch["start_soc"]), sample.soc)
                 if sample.is_fast_charge is True:
                     watch["is_fast_charge"] = True
+                prev_state_before = watch.get("last_sample_state")
+                _integrate_step(watch, event_ts, sample.charge_state, sample.charging_power_kw, sample.soc)
+                watch["anchor_mileage_km"] = max(float(watch["anchor_mileage_km"]), eff_mileage)
+                # 仅在真正充电中、刚完成停充跳变或电量实质上升(>=1.0%)时推进结束时间；过滤清晨回温 0.1~0.3% BMS 温漂
+                significant_soc_advance = (sample.soc - float(watch["max_soc"])) >= 1.0
+                if sample.charge_state == 1 or prev_state_before == 1 or significant_soc_advance:
+                    watch["last_end_ts_ms"] = max(int(watch["last_end_ts_ms"]), event_ts)
+                watch["max_soc"] = max(float(watch["max_soc"]), sample.soc)
+                watch["start_soc"] = min(float(watch["start_soc"]), sample.soc)
                 watch["in_progress"] = sample.charge_state == 1
 
             soc_gain = float(watch["max_soc"]) - float(watch["start_soc"])
+            slices_out = export_energy_slices(watch.get("slice_buckets") or {})
+            measured_sum = round(sum(float(x["kwh"]) for x in slices_out), 2)
             est_kwh = _estimate_kwh(soc_gain, bool(watch["is_fast_charge"]))
+            if est_kwh <= 0.0 and measured_sum >= 0.5:
+                est_kwh = measured_sum
             already_persisted = float(watch["last_persisted_soc"]) >= 0.0
             should_persist = (
                 (not already_persisted and (soc_gain >= 2.0 or (sample.charge_state == 2 and est_kwh >= 1.5)))
@@ -600,24 +967,21 @@ class TripSegmentProcessor:
                     "is_approximate": False,
                     "is_in_progress": in_prog,
                 }
-                cycle_list = (
-                    [
-                        {
-                            "start_time_ms": int(watch["start_ts_ms"]),
-                            "end_time_ms": int(watch["last_end_ts_ms"]),
-                            "is_fast_charge": bool(watch["is_fast_charge"]),
-                            "energy_kwh": est_kwh,
-                            "energy_estimated": True,
-                            "start_soc": s_soc,
-                            "end_soc": e_soc,
-                            "soc_estimated": in_prog,
-                            "anchor_odometer_km": float(watch["anchor_mileage_km"]),
-                            "is_in_progress": in_prog,
-                        }
-                    ]
-                    if est_kwh >= 1.5
-                    else None
-                )
+                cycle_item: Dict[str, Any] = {
+                    "start_time_ms": int(watch["start_ts_ms"]),
+                    "end_time_ms": int(watch["last_end_ts_ms"]),
+                    "is_fast_charge": bool(watch["is_fast_charge"]),
+                    "energy_kwh": est_kwh,
+                    "energy_estimated": True,
+                    "start_soc": s_soc,
+                    "end_soc": e_soc,
+                    "soc_estimated": in_prog,
+                    "anchor_odometer_km": float(watch["anchor_mileage_km"]),
+                    "is_in_progress": in_prog,
+                }
+                if slices_out:
+                    cycle_item["energy_slices"] = slices_out
+                cycle_list = [cycle_item] if est_kwh >= 1.5 else None
                 self.db.sync_charge_ledger(vin=vin, anchor=anchor_payload, cycles=cycle_list)
                 watch["last_persisted_soc"] = e_soc
                 watch["last_persisted_state"] = sample.charge_state
@@ -625,12 +989,20 @@ class TripSegmentProcessor:
 
         # 当前未处于充电态：若上一轮仍在充电中则收尾封口，否则仅检查离线驻车大幅补能跃升
         if watch is not None:
-            if not effective_driving and abs(sample.mileage_km - float(watch["anchor_mileage_km"])) <= 0.5:
+            if not effective_driving and abs(eff_mileage - float(watch["anchor_mileage_km"])) <= 0.5:
+                prev_state_before = watch.get("last_sample_state")
+                _integrate_step(watch, event_ts, sample.charge_state, sample.charging_power_kw, sample.soc)
+                significant_soc_advance = (sample.soc - float(watch["max_soc"])) >= 1.0
+                if prev_state_before == 1 or significant_soc_advance:
+                    watch["last_end_ts_ms"] = max(int(watch["last_end_ts_ms"]), event_ts)
                 watch["max_soc"] = max(float(watch["max_soc"]), sample.soc)
-                watch["last_end_ts_ms"] = max(int(watch["last_end_ts_ms"]), event_ts)
-                watch["anchor_mileage_km"] = max(float(watch["anchor_mileage_km"]), sample.mileage_km)
+                watch["anchor_mileage_km"] = max(float(watch["anchor_mileage_km"]), eff_mileage)
             soc_gain = float(watch["max_soc"]) - float(watch["start_soc"])
+            slices_out = export_energy_slices(watch.get("slice_buckets") or {})
+            measured_sum = round(sum(float(x["kwh"]) for x in slices_out), 2)
             est_kwh = _estimate_kwh(soc_gain, bool(watch["is_fast_charge"]))
+            if est_kwh <= 0.0 and measured_sum >= 0.5:
+                est_kwh = measured_sum
             already_persisted = float(watch["last_persisted_soc"]) >= 0.0
             if already_persisted or soc_gain >= 2.0 or est_kwh >= 1.5:
                 s_soc = float(watch["start_soc"]) if soc_gain >= 0.5 else None
@@ -645,24 +1017,21 @@ class TripSegmentProcessor:
                     "is_approximate": False,
                     "is_in_progress": False,
                 }
-                cycle_list = (
-                    [
-                        {
-                            "start_time_ms": int(watch["start_ts_ms"]),
-                            "end_time_ms": int(watch["last_end_ts_ms"]),
-                            "is_fast_charge": bool(watch["is_fast_charge"]),
-                            "energy_kwh": est_kwh,
-                            "energy_estimated": True,
-                            "start_soc": s_soc,
-                            "end_soc": e_soc,
-                            "soc_estimated": False,
-                            "anchor_odometer_km": float(watch["anchor_mileage_km"]),
-                            "is_in_progress": False,
-                        }
-                    ]
-                    if est_kwh >= 1.5
-                    else None
-                )
+                cycle_item = {
+                    "start_time_ms": int(watch["start_ts_ms"]),
+                    "end_time_ms": int(watch["last_end_ts_ms"]),
+                    "is_fast_charge": bool(watch["is_fast_charge"]),
+                    "energy_kwh": est_kwh,
+                    "energy_estimated": True,
+                    "start_soc": s_soc,
+                    "end_soc": e_soc,
+                    "soc_estimated": False,
+                    "anchor_odometer_km": float(watch["anchor_mileage_km"]),
+                    "is_in_progress": False,
+                }
+                if slices_out:
+                    cycle_item["energy_slices"] = slices_out
+                cycle_list = [cycle_item] if est_kwh >= 1.5 else None
                 self.db.sync_charge_ledger(vin=vin, anchor=anchor_payload, cycles=cycle_list)
             self._charge_watch_by_vin.pop(vin, None)
             return
@@ -673,7 +1042,7 @@ class TripSegmentProcessor:
             and not prev_sample.is_driving
             and prev_sample.mileage_km is not None
             and prev_sample.soc is not None
-            and abs(sample.mileage_km - prev_sample.mileage_km) <= 0.4
+            and abs(eff_mileage - prev_sample.mileage_km) <= 0.4
             and (sample.soc - prev_sample.soc) >= 3.0
         ):
             soc_gain = sample.soc - prev_sample.soc
@@ -681,7 +1050,7 @@ class TripSegmentProcessor:
             prev_ts = prev_sample.received_at_ms if prev_sample.received_at_ms > 0 else prev_sample.ts_ms
             start_ts = min(prev_ts, event_ts)
             end_ts = max(prev_ts, event_ts)
-            anchor_odo = max(sample.mileage_km, prev_sample.mileage_km)
+            anchor_odo = max(eff_mileage, prev_sample.mileage_km)
             anchor_payload = {
                 "anchor_mileage_km": anchor_odo,
                 "charge_start_ms": start_ts,
@@ -931,6 +1300,11 @@ class BackgroundTrackPoller:
         self.consecutive_errors: int = 0
         self.next_interval_sec: int = self.config.parked_interval_sec
         self._last_boost_reason: str = ""
+        self._peer_sync_hook: Optional[Callable[[str, str], None]] = None
+
+    def set_peer_sync_hook(self, hook: Optional[Callable[[str, str], None]]) -> None:
+        """注册可选双服务热备钩子（单服务模式不启用时 0 开销）。"""
+        self._peer_sync_hook = hook
 
     @property
     def operation_lock(self) -> threading.Lock:
@@ -952,7 +1326,9 @@ class BackgroundTrackPoller:
         self._wake_event.set()
 
     def _apply_schedule_jitter(self, base_sec: int, action: str) -> int:
-        if action == "parked_idle" or (action == "trip_completed" and base_sec != self.config.standby_interval_sec):
+        if action in ("parked_idle", "charging_active") or (
+            action == "trip_completed" and base_sec != self.config.standby_interval_sec
+        ):
             return apply_poll_jitter(base_sec, self.config.parked_jitter_ratio, self._rand_fn)
         return base_sec
 
@@ -995,6 +1371,8 @@ class BackgroundTrackPoller:
         )
 
     def poll_once(self) -> Dict[str, Any]:
+        should_notify_peer = False
+        action_name = ""
         with self._op_lock:
             session = self.db.load_session()
             if session is None or not session.selected_vin or not session.new_auth:
@@ -1007,7 +1385,8 @@ class BackgroundTrackPoller:
                 sample = client.fetch_telemetry()
                 result = self.processor.process_sample(sample)
                 base_interval = int(result["next_interval_sec"])
-                scheduled_interval = self._apply_schedule_jitter(base_interval, str(result.get("action") or ""))
+                action_name = str(result.get("action") or "")
+                scheduled_interval = self._apply_schedule_jitter(base_interval, action_name)
                 result = {
                     **result,
                     "base_interval_sec": base_interval,
@@ -1018,7 +1397,8 @@ class BackgroundTrackPoller:
                 self.last_error = ""
                 self.consecutive_errors = 0
                 self.next_interval_sec = scheduled_interval
-                return {"ok": True, **result}
+                should_notify_peer = (self._peer_sync_hook is not None) and (not bool(result.get("is_driving")))
+                out_payload = {"ok": True, **result}
             except LeapApiError as exc:
                 self.last_poll_ms = now_ms()
                 self.consecutive_errors += 1
@@ -1034,10 +1414,23 @@ class BackgroundTrackPoller:
                 self.next_interval_sec = backoff
                 return {"ok": False, "error": self.last_error, "next_interval_sec": backoff}
 
+        # 在释放 _op_lock 之后再触发异步热备钩子，绝不持锁等待跨国网络
+        if should_notify_peer and self._peer_sync_hook is not None:
+            try:
+                self._peer_sync_hook("master_push", action_name)
+            except Exception:
+                pass
+        return out_payload
+
     def _loop(self) -> None:
         while not self._stop_event.is_set():
             if self.is_paused():
                 wait_sec = 30
+                if self._peer_sync_hook is not None:
+                    try:
+                        self._peer_sync_hook("standby_pull", "paused_standby")
+                    except Exception:
+                        pass
             else:
                 res = self.poll_once()
                 wait_sec = int(res.get("next_interval_sec") or self.config.parked_interval_sec)
@@ -1068,6 +1461,11 @@ class BackgroundTrackPoller:
         self._wake_event.set()
         if self._thread is not None:
             self._thread.join(timeout=3.0)
+        with self._op_lock:
+            try:
+                self.processor.flush_runtime_watches()
+            except Exception:
+                pass
         try:
             self._http_session.close()
         except Exception:
