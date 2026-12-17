@@ -1,9 +1,9 @@
 {
-  "versionName": "5.5.20",
-  "versionCode": 5005020,
-  "tagName": "v5.5.20",
-  "publishedAt": "2026-12-17T03:20:10Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.5.20/-5.5.20.apk",
-  "sha256": "1ad831ac885c03ccc004ae4fff065c93fac0cf020d633c16da28ab05e0a34109",
-  "updateDescription": "1. 升级慢充分时电费组合计算，支持云端实测各时段充入度数并展示每档电量与电费明细\n2. 首页能耗里程与行驶记录新增每公里花费展示，优化分时电价谷平峰尖排序\n3. 优化云端数据实时同步刷新与多条历史行程完整追齐体验"
+  "versionName": "5.6.0",
+  "versionCode": 5006000,
+  "tagName": "v5.6.0",
+  "publishedAt": "2026-12-17T14:30:06Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.6.0/-5.6.0.apk",
+  "sha256": "8bffefa5d11b91e78e29bb90f76b64f341303d7617b1368682c78d9578bf20fc",
+  "updateDescription": "1. 动态轨迹新增魔搭(推荐)国内免魔法极速部署方案及页内图文部署教程\n2. 支持魔搭与 Hugging Face 双轨迹服务独立保存、一键切换与异地增量热备\n3. 轨迹采集服务端升级自包含网页端行程与充电轨迹工作台看板"
 }
