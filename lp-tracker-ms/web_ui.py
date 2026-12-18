@@ -471,7 +471,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   </div>
 </div>
 
-<!-- 5. 运维管理弹窗（完整保留全部节点管理与双端同步操作） -->
+<!-- 5. 运维管理弹窗 -->
 <div id="adminModal" class="modal-backdrop">
   <div class="modal-box">
     <div class="modal-header">
@@ -484,7 +484,6 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <button id="admPollOnce" class="pill-btn" type="button">立即采样一次</button>
         <button id="admPause" class="pill-btn" type="button">暂停采集</button>
         <button id="admResume" class="pill-btn" type="button">恢复采集</button>
-        <button id="admPeerSync" class="pill-btn" type="button">双端热备立即同步</button>
         <button id="admClearAuth" class="pill-btn" type="button" style="color:#fca5a5;">清空云端凭据</button>
       </div>
       <pre id="admOutput" class="admin-pre">点击上方按钮查看实时脱敏状态...</pre>
@@ -732,7 +731,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const paused = !!poller.paused;
     $("pollerDot").className = "status-dot" + (paused ? " paused" : "");
     const car = sess.car_type ? (" · " + sess.car_type) : "";
-    const role = !sess.logged_in ? "待同步凭据" : (paused ? "热备待命" : "主采集中");
+    const role = !sess.logged_in ? "待同步凭据" : (paused ? "已暂停" : "采集中");
     $("roleBadge").textContent = role + car;
 
     const now = new Date();
@@ -1396,12 +1395,6 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   });
   $("admResume").addEventListener("click", async () => {
     const r = await apiFetch("./api/poller/control", { method: "POST", json: { paused: false } });
-    $("admOutput").textContent = JSON.stringify(r, null, 2);
-    reloadAllData(false);
-  });
-  $("admPeerSync").addEventListener("click", async () => {
-    $("admOutput").textContent = "正在执行双服务增量热备同步...";
-    const r = await apiFetch("./api/peer/sync", { method: "POST", json: { direction: "both", full: false } });
     $("admOutput").textContent = JSON.stringify(r, null, 2);
     reloadAllData(false);
   });

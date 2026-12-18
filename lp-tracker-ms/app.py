@@ -102,19 +102,6 @@ class VehicleProfileSyncRequest(BaseModel):
     profile: Optional[Dict[str, Any]] = None
 
 
-class PeerConfigRequest(BaseModel):
-    enabled: bool = True
-    peer_url: str = ""
-    peer_api_secret: str = ""
-    peer_gateway_token: str = ""
-
-
-class PeerSyncRequest(BaseModel):
-    direction: str = "both"
-    full: bool = False
-    vin: str = ""
-
-
 def build_fastapi_app(service: TrackerService) -> FastAPI:
     app = FastAPI(
         title="LeapAuto Private Cloud Tracker (ModelScope)",
@@ -272,48 +259,6 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
         limit: int = Query(default=90, ge=1, le=120),
     ) -> Dict[str, Any]:
         return service.list_health_snapshots(vin=vin, limit=limit)
-
-    @app.post("/api/peer/config", dependencies=[Depends(require_secret)])
-    def api_configure_peer(req: PeerConfigRequest) -> Dict[str, Any]:
-        try:
-            return service.configure_peer(
-                enabled=req.enabled,
-                peer_url=req.peer_url,
-                peer_api_secret=req.peer_api_secret,
-                peer_gateway_token=req.peer_gateway_token,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @app.get("/api/peer/export", dependencies=[Depends(require_secret)])
-    def api_peer_export(
-        vin: Optional[str] = Query(default=None),
-        since_updated_ms: int = Query(default=0, ge=0),
-        before_start_ms: Optional[int] = Query(default=None, ge=1),
-        limit_trips: int = Query(default=50, ge=1, le=100),
-        include_aux: int = Query(default=1),
-    ) -> Dict[str, Any]:
-        return service.export_peer_bundle(
-            vin=vin,
-            since_updated_ms=since_updated_ms,
-            before_start_ms=before_start_ms,
-            limit_trips=limit_trips,
-            include_aux=(include_aux != 0),
-        )
-
-    @app.post("/api/peer/import", dependencies=[Depends(require_secret)])
-    def api_peer_import(bundle: Dict[str, Any]) -> Dict[str, Any]:
-        try:
-            return service.import_peer_bundle(bundle)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @app.post("/api/peer/sync", dependencies=[Depends(require_secret)])
-    def api_peer_sync(req: PeerSyncRequest) -> Dict[str, Any]:
-        try:
-            return service.sync_with_peer(direction=req.direction, full=req.full, vin=req.vin or None)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return app
 

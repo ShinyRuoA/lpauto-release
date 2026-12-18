@@ -19,17 +19,17 @@ deployspec:
 - 🔒 **透明只读与强加密隔离**：仅调用零跑官方只读车况查询接口（`signal/info/query`），绝不含任何控车或短信指令；零跑会话经 `API_SECRET` 派生的 Fernet (AES) 强加密落盘，业务接口走独立 `X-Tracker-Secret` 头 + 5 次防爆破锁定，即使创空间设为公开也无法被外人读取任何数据。
 
 > 📖 **零基础小白图文级专项手册（强烈推荐）**：**[《魔搭创空间 + UptimeRobot 保姆级部署配置指南 (Markdown)》](../docs/魔搭创空间与UptimeRobot保姆级部署配置指南.md)** ｜ **[点击下载 Word (.docx) 版](../docs/魔搭创空间与UptimeRobot保姆级部署配置指南.docx)**  
-> 📘 完整多平台对比手册（含 Hugging Face 版 `../lp-tracker-hf/`）：**[《动态行车轨迹实现方案与多平台私有部署指南》](../docs/云端轨迹实现方案与部署指南.md)**
+> 📘 完整技术原理与家庭 NAS / VPS Docker 部署参考：**[《动态行车轨迹实现方案与私有部署指南》](../docs/云端轨迹实现方案与部署指南.md)**
 
 ---
 
 ## 一、 魔搭创空间 5 分钟一键部署步骤
 
 ### 前置准备（一次性）
-登录 [魔搭社区 https://www.modelscope.cn](https://www.modelscope.cn)，在「个人中心」完成**阿里云账号绑定与实名认证**（魔搭官方规定 Docker 创空间仅向实名用户免费开放，全程 0 费用、无需绑信用卡；**注意云资源只选免费的 `CPU Basic 2vCPU 16GB`，切勿选付费机型**）。
+登录 [魔搭社区 https://www.modelscope.cn](https://www.modelscope.cn)，在「个人中心」完成**阿里云账号绑定与实名认证**（魔搭官方规定 Docker 创空间仅向实名用户免费开放，全程 0 费用、无需绑信用卡；**注意云资源只选免费的 `CPU 基础档（2vCPU · 8GB/16GB）`，切勿选付费机型**）。
 
 ### 方式 A：魔搭「快速创建并部署」一键上传（最简单，推荐）
-本目录已内置官方 `ms_deploy.json`（自动锁定 `docker` 模式、免费 `platform/2v-cpu-16g-mem` 算力与 `7860` 端口）及阿里云镜像加速 `Dockerfile`：
+本目录已内置官方 `ms_deploy.json`（自动锁定 `docker` 模式、免费 `platform/2v-cpu-8g-mem` 算力与 `7860` 端口）及阿里云镜像加速 `Dockerfile`：
 1. 打开魔搭 **[快速创建并部署页面](https://www.modelscope.cn/studios/create?template=quick)**（或在「创建创空间 → 编程式创空间」顶部切换至「**快速创建并部署**」）；
 2. 填写基础信息：
    - **创空间英文名**：如 `lp-tracker`
@@ -42,8 +42,8 @@ deployspec:
 5. 点击设置页的 **「重启创空间 / 上线」**，等待约 1~3 分钟状态变为 **运行中（Running）**。
 
 ### 方式 B：手动新建 Docker 创空间上传 / Git 推送
-1. 打开 [创建创空间](https://www.modelscope.cn/studios/create)：SDK 选 **Docker**，云资源选免费 **`CPU · 2vCPU · 16GB`**，可见性选 **公开**；
-2. 在「空间文件 → 添加文件 → 上传文件」中，将 `lp-tracker-ms/` 目录下的全部文件（`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`app.py`、`web_ui.py`、`db.py`、`leap_client.py`、`poller.py`、`service.py`）上传提交（或 `git push` 至 `master` 分支）；
+1. 打开 [创建创空间](https://www.modelscope.cn/studios/create)：SDK 选 **Docker**，云资源选免费 **`CPU 基础档（2vCPU · 8GB/16GB）`**，可见性选 **体验公开、代码仓库不可见** 或 **公开**；
+2. 在「空间文件 → 添加文件 → 上传文件」中，将 `lp-tracker-ms/` 目录下的全部 11 个部署文件（`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py`）上传提交（或 `git push` 至 `master` 分支）；
 3. 在「设置 → 环境变量」添加 `API_SECRET`，点击 **上线 / 重启创空间**。
 
 ---
@@ -52,9 +52,8 @@ deployspec:
 
 创空间状态变为 **运行中** 后：
 1. 点击创空间展示区右上角的 **「独立窗口打开」** 图标，复制浏览器地址栏中的 **`.ms.show` 直连域名**（形如 `https://xxxx-lp-tracker.ms.show`，哪怕复制时带了 `?studio_token=...` 参数也没关系，App 会自动清洗干净；**注意不要填 `modelscope.cn/studios/...` 网页壳地址**）；
-2. 打开手机「离谱汽车」App → **设置 → 动态轨迹服务配置**，确认选中 **`魔搭(推荐)`**：
-   - **服务地址 (HTTPS)**：粘贴 `https://xxxx-lp-tracker.ms.show`
-   - **网关 Token**：**留空不填**（若您使用的是 `https://studio-xxxx.api-inference.modelscope.net` 推理网关域名，则在此填入魔搭 `ms-...` 访问令牌）
+2. 打开手机「离谱汽车」App → **设置 → 动态轨迹服务配置**，填写仅有的两个输入框：
+   - **魔搭 / 自建服务地址 (HTTPS)**：粘贴 `https://xxxx-lp-tracker.ms.show`
    - **管理密码 (API_SECRET)**：填入第 1 步设置的 `API_SECRET`
 3. 点击 **「保存测试」** 显示连接成功后，点击 **「同步凭据」** 即可开始 24 小时自动采集！
 

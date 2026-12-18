@@ -1300,11 +1300,6 @@ class BackgroundTrackPoller:
         self.consecutive_errors: int = 0
         self.next_interval_sec: int = self.config.parked_interval_sec
         self._last_boost_reason: str = ""
-        self._peer_sync_hook: Optional[Callable[[str, str], None]] = None
-
-    def set_peer_sync_hook(self, hook: Optional[Callable[[str, str], None]]) -> None:
-        """注册可选双服务热备钩子（单服务模式不启用时 0 开销）。"""
-        self._peer_sync_hook = hook
 
     @property
     def operation_lock(self) -> threading.Lock:
@@ -1371,8 +1366,6 @@ class BackgroundTrackPoller:
         )
 
     def poll_once(self) -> Dict[str, Any]:
-        should_notify_peer = False
-        action_name = ""
         with self._op_lock:
             session = self.db.load_session()
             if session is None or not session.selected_vin or not session.new_auth:
@@ -1397,8 +1390,7 @@ class BackgroundTrackPoller:
                 self.last_error = ""
                 self.consecutive_errors = 0
                 self.next_interval_sec = scheduled_interval
-                should_notify_peer = (self._peer_sync_hook is not None) and (not bool(result.get("is_driving")))
-                out_payload = {"ok": True, **result}
+                return {"ok": True, **result}
             except LeapApiError as exc:
                 self.last_poll_ms = now_ms()
                 self.consecutive_errors += 1
@@ -1414,23 +1406,10 @@ class BackgroundTrackPoller:
                 self.next_interval_sec = backoff
                 return {"ok": False, "error": self.last_error, "next_interval_sec": backoff}
 
-        # 在释放 _op_lock 之后再触发异步热备钩子，绝不持锁等待跨国网络
-        if should_notify_peer and self._peer_sync_hook is not None:
-            try:
-                self._peer_sync_hook("master_push", action_name)
-            except Exception:
-                pass
-        return out_payload
-
     def _loop(self) -> None:
         while not self._stop_event.is_set():
             if self.is_paused():
                 wait_sec = 30
-                if self._peer_sync_hook is not None:
-                    try:
-                        self._peer_sync_hook("standby_pull", "paused_standby")
-                    except Exception:
-                        pass
             else:
                 res = self.poll_once()
                 wait_sec = int(res.get("next_interval_sec") or self.config.parked_interval_sec)

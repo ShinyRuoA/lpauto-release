@@ -260,7 +260,7 @@
         <span class="step-title">下载 lp-tracker-ms 部署包 & 魔搭实名</span>
       </div>
       <div class="step-p">
-        1. 电脑浏览器打开下方官方发布仓，点击右上角绿色按钮 <b>&lt;&gt; Code → Download ZIP</b> 下载解压，打开里面的 <b>lp-tracker-ms</b> 文件夹（<code>ms</code> 即魔搭 <code>ModelScope</code> 的简称，确认含以下 10 个核心文件）：
+        1. 电脑浏览器打开下方官方发布仓，点击右上角绿色按钮 <b>&lt;&gt; Code → Download ZIP</b> 下载解压，打开里面的 <b>lp-tracker-ms</b> 文件夹（<code>ms</code> 即魔搭 <code>ModelScope</code> 的简称，确认含以下 11 个部署文件）：
       </div>
       <div class="copy-line">
         <code>https://github.com/stephenwang1011/lpauto-release</code>
@@ -268,7 +268,7 @@
       </div>
       <div class="file-chips">
         <span class="f-chip">Dockerfile</span><span class="f-chip">ms_deploy.json</span><span class="f-chip">README.md</span>
-        <span class="f-chip">requirements.txt</span><span class="f-chip">app.py</span><span class="f-chip">web_ui.py</span>
+        <span class="f-chip">requirements.txt</span><span class="f-chip">app.py</span><span class="f-chip">web_ui.py</span><span class="f-chip">guide.html</span>
         <span class="f-chip">db.py</span><span class="f-chip">leap_client.py</span><span class="f-chip">poller.py</span><span class="f-chip">service.py</span>
       </div>
       <div class="step-p">
@@ -367,9 +367,8 @@
         <span class="step-title">回到 App 填入配置 & 副账号永不顶号技巧</span>
       </div>
       <div class="step-p">
-        1. 返回 App「设置 → 动态轨迹服务配置」，确认选中 <b>魔搭(推荐)</b>：<br/>
-        • <b>魔搭服务地址</b>：填 <code>https://你的前缀-lp-tracker.ms.show</code><br/>
-        • <b>魔搭访问令牌</b>：<b>直接留空不填</b><br/>
+        1. 返回 App「设置 → 动态轨迹服务配置」，仅需填写以下 2 项：<br/>
+        • <b>魔搭 / 自建服务地址 (HTTPS)</b>：填 <code>https://你的前缀-lp-tracker.ms.show</code><br/>
         • <b>管理密码 (API_SECRET)</b>：填第 2 步设的密码<br/>
         2. 先点 <b>「保存测试」</b> 显示连接成功，再点 <b>「同步凭据」</b> 即可开始 24 小时自动采集！
       </div>
@@ -402,7 +401,7 @@
 3. 期望创空间英文名称：lp-tracker
 
 请严格按以下经实测验证的魔搭官方 OpenAPI v1 流程自动执行（全程仅在系统临时目录中操作，严禁将我的令牌写入项目文件或日志，执行完毕后彻底删除本地临时克隆目录与环境变量）：
-1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部 10 个部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, app.py, web_ui.py, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
+1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
 2) 调用 POST https://www.modelscope.cn/api/v1/login（JSON: {"AccessToken": "..."}）获取我的魔搭用户名（owner）；再调用 GET https://modelscope.cn/openapi/v1/studios/hardware（Authorization: Bearer &lt;令牌&gt;）获取当前账号可用的免费 CPU 规格名称（如 platform/2v-cpu-8g-mem）；
 3) 调用 POST https://modelscope.cn/openapi/v1/studios 创建创空间：owner=我的用户名，repo_name="lp-tracker"，display_name="LP Tracker"，sdk_type="docker"，visibility="protected"（体验公开、代码仓库不可见），hardware=第2步查到的免费 CPU 规格（严禁选用任何付费机型）；若已存在同名空间则直接复用；
 4) 在临时目录克隆 https://oauth2:&lt;令牌&gt;@www.modelscope.cn/studios/&lt;owner&gt;/lp-tracker.git，将 lp-tracker-ms 的全部部署文件覆盖至仓库根目录，commit 并 git push 到 master 分支；
@@ -520,10 +519,10 @@
   window.copyPcCheatSheet = function() {
     const pack = [
       "【离谱汽车 · 魔搭国内极速轨迹 5 分钟 0 元部署速查包】",
-      "1. 下载部署包：https://github.com/stephenwang1011/lpauto-release （点右上角 Code -> Download ZIP 解压，取 lp-tracker-ms 文件夹共10个文件）",
+      "1. 下载部署包：https://github.com/stephenwang1011/lpauto-release （点右上角 Code -> Download ZIP 解压，取 lp-tracker-ms 文件夹共11个文件）",
       "2. 魔搭一键创建：https://www.modelscope.cn/studios/create?template=quick （先在个人中心绑阿里云免费实名；选免费CPU + 体验公开代码不可见，上传 lp-tracker-ms 文件夹；在「设置 -> 密文变量」新增 API_SECRET=自定义12位以上密码，重启上线；点展示框右上角 ↗ 独立窗口拿 https://xxx.ms.show 直连域名）",
       "3. UptimeRobot保活：https://uptimerobot.com （Monitoring -> +New，顶部类型框必改选第2项 Keyword monitoring，URL 填 https://你的域名.ms.show/health ，关键词填 leapauto-tracker ，右侧条件框必改选 Start incident when keyword does not exist ，间隔 5m 保存变绿灯 Up）",
-      "4. 回到手机 App「设置 -> 动态轨迹服务配置」选「魔搭(推荐)」，填 .ms.show 地址（令牌留空）和 API_SECRET -> 保存测试 -> 同步凭据即可！"
+      "4. 回到手机 App「设置 -> 动态轨迹服务配置」，填 .ms.show 地址和 API_SECRET 两项 -> 保存测试 -> 同步凭据即可！"
     ].join("\n");
     window.copyTxt(pack, "✅ 电脑端部署速查包已复制！去微信粘贴发给电脑即可");
   };
