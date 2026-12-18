@@ -1,9 +1,9 @@
 {
-  "versionName": "5.6.1",
-  "versionCode": 5006001,
-  "tagName": "v5.6.1",
-  "publishedAt": "2026-12-18T06:40:00Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.6.1/-5.6.1.apk",
-  "sha256": "731e41d0e7db1dbc462a6ad51a2712b48c560a007d5f24f15ab5f1a1c3fa7576",
-  "updateDescription": "1. 精简动态轨迹配置为极简两框单服务模式，移除冗余多服务选项\n2. 行驶记录总览新增未配置动态轨迹提示胶囊，点击一键直达配置卡片\n3. 应用内更新切换至蒲公英国内极速通道，大幅提升安装包下载速度\n4. 完善内置图文部署教程与 AI 自动代配提示词文件清单"
+  "versionName": "5.6.2",
+  "versionCode": 5006002,
+  "tagName": "v5.6.2",
+  "publishedAt": "2026-12-18T07:55:00Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.6.2/-5.6.2.apk",
+  "sha256": "1838de8051e6bef227e44a792cd0a95ab864aa56f613427bfe377ea40f038f64",
+  "updateDescription": "1. 修复长时已登录状态下同步动态轨迹凭据提示网关缺少 accessToken/signParam 的问题\n2. 优化同步凭据前的旧网关令牌自动预刷新与过期异常提示"
 }
