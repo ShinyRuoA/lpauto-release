@@ -743,6 +743,40 @@ def parse_raw_auth_input(raw_text: str, phone_input: str = "") -> Tuple[OldAuth,
     return old_auth, device_id, phone
 
 
+def _extract_embedded_new_auth(raw_text: str, default_account_id: str) -> Optional[NewAuth]:
+    """从新版 App 导出载荷中提取可选附带的活跃 newAuth（当旧 token 过期且缺少手机号续期时作为兜底会话）。"""
+    trimmed = raw_text.strip()
+    if not (trimmed.startswith("{") and trimmed.endswith("}")):
+        return None
+    try:
+        obj = json.loads(trimmed)
+    except ValueError:
+        return None
+    na = obj.get("newAuth") or obj.get("new_auth")
+    if not isinstance(na, dict):
+        return None
+    access_tok = str(na.get("accessToken") or na.get("access_token") or "").strip()
+    sign_b64 = str(na.get("signKeyBase64") or na.get("sign_key_b64") or "").strip()
+    if not access_tok or not sign_b64:
+        return None
+    try:
+        base64.b64decode(sign_b64)
+    except Exception:
+        return None
+    acc_id = str(na.get("accountId") or na.get("account_id") or default_account_id or "").strip()
+    ref_tok = str(na.get("refreshToken") or na.get("refresh_token") or "").strip()
+    exp_ms = _to_int(na.get("accessTokenExpiresAt") or na.get("access_token_expires_at")) or jwt_expiry_ms(access_tok)
+    if exp_ms > 0 and exp_ms <= now_ms() + 60_000 and not ref_tok:
+        return None
+    return NewAuth(
+        account_id=acc_id,
+        access_token=access_tok,
+        refresh_token=ref_tok,
+        sign_key_b64=sign_b64,
+        access_token_expires_at=exp_ms,
+    )
+
+
 class LeapClient:
     """零跑官方只读查询客户端。"""
 
@@ -902,7 +936,12 @@ class LeapClient:
         if not isinstance(data, dict) or not data.get("accessToken"):
             data = _find_object(resp, lambda d: bool(d.get("accessToken")) and isinstance(d.get("signParam"), dict))
         if not isinstance(data, dict):
-            raise LeapApiError("网关登录响应缺少 accessToken/signParam", stage="exchange_gateway")
+            code_part = str(resp.get("code") if resp.get("code") is not None else (resp.get("result") or resp.get("status") or "")).strip()[:24]
+            raw_msg = str(resp.get("msg") or resp.get("message") or resp.get("error") or "").strip()
+            safe_msg = re.sub(r"[A-Za-z0-9_+/=-]{16,}", "***", raw_msg)[:80]
+            detail_bits = [x for x in (f"code={code_part}" if code_part else "", safe_msg) if x]
+            suffix = f" ({', '.join(detail_bits)})" if detail_bits else ""
+            raise LeapApiError(f"网关登录响应缺少 accessToken/signParam{suffix}", stage="exchange_gateway")
 
         access_token = str(data.get("accessToken") or "")
         sign_param = data.get("signParam") or {}
@@ -1051,6 +1090,7 @@ class LeapClient:
 
     def import_raw_auth(self, raw_text: str, phone: str = "", target_vin: str = "") -> LeapSession:
         old_auth, dev_id, parsed_phone = parse_raw_auth_input(raw_text, phone)
+        embedded_new_auth = _extract_embedded_new_auth(raw_text, old_auth.account_id)
         if dev_id:
             self.session.device_id = dev_id
         if parsed_phone:
@@ -1058,7 +1098,27 @@ class LeapClient:
         self.session.old_auth = old_auth
         self.session.new_auth = None
         self.session.route = None
-        self.exchange_new_gateway()
+        try:
+            self.exchange_new_gateway()
+        except LeapApiError as first_exc:
+            recovered = False
+            # 手机距离上次短信登录超过 6 小时后导出的 old_auth.token 已过期：自动用 refreshToken + phone 续期后再换票
+            if self.session.old_auth and self.session.old_auth.refresh_token and self.session.phone:
+                try:
+                    self.refresh_old_token()
+                    if not self.session.new_auth:
+                        self.exchange_new_gateway()
+                    recovered = self.session.new_auth is not None
+                except LeapApiError:
+                    recovered = False
+            if not recovered:
+                if embedded_new_auth is not None:
+                    self.session.new_auth = embedded_new_auth
+                    bound_dev = jwt_device_id(embedded_new_auth.access_token)
+                    if bound_dev:
+                        self.session.device_id = bound_dev
+                else:
+                    raise first_exc
         vehicles = self.list_vehicles()
         if target_vin.strip():
             matched = next((v for v in vehicles if v["vin"].upper() == target_vin.strip().upper()), None)
