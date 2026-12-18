@@ -211,14 +211,17 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   /* 右上角悬浮行程详情卡 */
   .detail-card {
-    position: absolute; top: 14px; right: 16px; width: 278px; z-index: 14;
+    position: absolute; top: 14px; right: 16px; width: 312px; z-index: 14;
+    max-height: calc(100vh - 144px); overflow-y: auto;
     background: var(--bg-card); border: 1px solid var(--border-strong);
-    border-radius: 14px; padding: 15px 16px;
+    border-radius: 14px; padding: 14px 15px;
     box-shadow: 0 14px 36px rgba(0,0,0,0.34);
     backdrop-filter: blur(8px);
   }
+  .detail-card::-webkit-scrollbar { width: 4px; }
+  .detail-card::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 2px; }
   .detail-card.hidden { display: none; }
-  .detail-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .detail-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
   .detail-title { font-size: 15px; font-weight: 700; }
   .detail-close {
     width: 24px; height: 24px; border: none; border-radius: 6px;
@@ -228,11 +231,58 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   .detail-route-box {
     background: rgba(255,255,255,0.055); border-radius: 9px;
     padding: 8px 10px; font-size: 12.5px; color: #dbe2eb;
-    line-height: 1.45; margin-bottom: 12px; word-break: break-all;
+    line-height: 1.45; margin-bottom: 11px; word-break: break-all;
   }
-  .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 11px 14px; margin-bottom: 12px; }
-  .metric-lbl { font-size: 11px; color: var(--text-sub); margin-bottom: 2px; }
-  .metric-val { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .detail-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 10px; margin-bottom: 11px; }
+  .metric-lbl { font-size: 11px; color: var(--text-sub); margin-bottom: 2px; white-space: nowrap; }
+  .metric-val { font-size: 14.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bat-section { margin-bottom: 11px; }
+  .bat-section.hidden { display: none; }
+  .bat-divider {
+    display: flex; align-items: center; gap: 8px; margin: 2px 0 9px;
+    font-size: 11px; color: var(--text-muted); letter-spacing: 0.4px;
+  }
+  .bat-divider::before, .bat-divider::after {
+    content: ""; flex: 1; height: 1px; background: var(--border-soft);
+  }
+  .thermal-badge {
+    font-size: 10px; padding: 1px 6px; border-radius: 999px;
+    background: rgba(245, 158, 11, 0.16); color: var(--accent-warn);
+    border: 1px solid rgba(245, 158, 11, 0.42); font-weight: 600;
+  }
+  .thermal-badge.hidden { display: none; }
+  .bat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 12px; margin-bottom: 9px; }
+  .bat-spark-wrap {
+    background: rgba(255,255,255,0.035); border: 1px solid var(--border-soft);
+    border-radius: 9px; padding: 6px 8px 5px; margin-bottom: 8px;
+  }
+  .bat-spark-Wrap-hidden { display: none; }
+  .bat-spark-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10.5px; color: var(--text-sub); margin-bottom: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .spark-legend { display: flex; align-items: center; gap: 8px; }
+  .spark-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 3px; vertical-align: middle; }
+  #dtSparkCanvas { width: 100%; height: 48px; display: block; cursor: ew-resize; touch-action: none; }
+  .bat-live-box {
+    background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 10px; padding: 8px 9px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .bat-live-grid {
+    flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px 6px; font-size: 11px; color: var(--text-sub);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .bat-live-grid b { color: var(--text-main); font-weight: 700; margin-left: 2px; }
+  .bat-live-grid b.regen { color: #4ade80; }
+  .bat-replay-btn {
+    border: 1px solid rgba(0, 200, 83, 0.45); background: rgba(0, 200, 83, 0.14);
+    color: #4ade80; border-radius: 7px; padding: 5px 8px; font-size: 11.5px;
+    font-weight: 700; cursor: pointer; flex-shrink: 0; transition: background 0.14s;
+  }
+  .bat-replay-btn:hover { background: rgba(0, 200, 83, 0.24); }
   .detail-foot {
     padding-top: 9px; border-top: 1px solid var(--border-soft);
     display: flex; align-items: center; justify-content: space-between;
@@ -319,7 +369,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       box-shadow: 12px 0 32px rgba(0,0,0,0.5);
     }
     .sidebar.mobile-open { transform: translateX(0); }
-    .detail-card { width: 236px; padding: 12px; top: 10px; right: 10px; }
+    .detail-card { width: 268px; max-height: calc(100vh - 130px); padding: 12px; top: 10px; right: 10px; }
+    .bat-live-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .live-readout { display: none; }
     .playback-dock { left: 10px; right: 10px; bottom: 10px; padding: 8px 10px; gap: 8px; }
   }
@@ -418,6 +469,42 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div><div class="metric-lbl">消耗电量</div><div id="dtSocUsed" class="metric-val">--</div></div>
           <div><div class="metric-lbl">轨迹点</div><div id="dtPts" class="metric-val">--</div></div>
         </div>
+
+        <!-- 电池与热管理统计 + 迷你趋势曲线 + 回放实时电驱读数（旧行程无采样数据时自动隐藏） -->
+        <div id="dtBatterySection" class="bat-section hidden">
+          <div class="bat-divider">
+            <span>电池与热管理</span>
+            <span id="dtThermalBadge" class="thermal-badge hidden">预热激活</span>
+          </div>
+          <div class="bat-grid">
+            <div><div class="metric-lbl">电压 均值</div><div id="dtVoltStat" class="metric-val">-- V</div></div>
+            <div><div class="metric-lbl">电流 均值/峰</div><div id="dtCurrStat" class="metric-val">-- A</div></div>
+            <div><div class="metric-lbl">电池温度 区间</div><div id="dtBatTempStat" class="metric-val">-- °C</div></div>
+            <div><div class="metric-lbl">座舱温度 区间</div><div id="dtCabinTempStat" class="metric-val">-- °C</div></div>
+          </div>
+          <div id="dtSparkWrap" class="bat-spark-wrap">
+            <div class="bat-spark-head">
+              <span class="spark-legend">
+                <span><i class="spark-dot" style="background:#00c853;"></i>功率</span>
+                <span><i class="spark-dot" style="background:#f59e0b;"></i>电池温</span>
+              </span>
+              <span id="dtPwrPeakTxt">峰值 -- kW</span>
+            </div>
+            <canvas id="dtSparkCanvas" title="拖动曲线游标可联动定位地图轨迹点"></canvas>
+          </div>
+          <div class="bat-live-box">
+            <div class="bat-live-grid">
+              <span>电压 <b id="dtLiveVolt">--</b></span>
+              <span>电流 <b id="dtLiveCurr">--</b></span>
+              <span>功率 <b id="dtLivePwr">--</b></span>
+              <span>电池 <b id="dtLiveBatTemp">--</b></span>
+              <span>座舱 <b id="dtLiveCabinTemp">--</b></span>
+              <span>时刻 <b id="dtLiveClock">--:--</b></span>
+            </div>
+            <button id="dtInlinePlayBtn" class="bat-replay-btn" type="button">回放</button>
+          </div>
+        </div>
+
         <div class="detail-foot">
           <span id="dtVin">车辆 --</span>
           <button id="dtDeleteBtn" class="del-link" type="button">删除记录</button>
@@ -437,6 +524,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="live-readout">
           <span>速度 <b id="liveSpd">0 km/h</b></span>
           <span>SOC <b id="liveSoc">--%</b></span>
+          <span id="livePwrWrap" style="display:none;">功率 <b id="livePwr">-- kW</b></span>
+          <span id="liveBatTempWrap" style="display:none;">电池 <b id="liveBatTemp">--°C</b></span>
         </div>
         <div class="speed-pills" id="speedPills">
           <button class="spd-pill" data-rate="5" type="button">×5</button>
@@ -870,9 +959,208 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   });
 
   // ==================== 单趟轨迹点加载与详情渲染 ====================
+  let currentBatterySummary = null;
+
+  function pointPowerKw(pt) {
+    if (!pt || pt.voltage_v == null || pt.current_a == null) return null;
+    const v = Number(pt.voltage_v);
+    const a = Number(pt.current_a);
+    return (isFinite(v) && isFinite(a)) ? ((v * a) / 1000) : null;
+  }
+
+  function computeBatterySummary(pts) {
+    if (!Array.isArray(pts) || !pts.length) return null;
+    const volts = [], currs = [], pwrs = [], bTemps = [], cTemps = [];
+    let anyThermal = false;
+    const pwrSeries = new Array(pts.length).fill(null);
+    const tempSeries = new Array(pts.length).fill(null);
+
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (!p) continue;
+      if (p.voltage_v != null && isFinite(Number(p.voltage_v))) volts.push(Number(p.voltage_v));
+      if (p.current_a != null && isFinite(Number(p.current_a))) currs.push(Number(p.current_a));
+      const pk = pointPowerKw(p);
+      if (pk != null) { pwrs.push(pk); pwrSeries[i] = pk; }
+      if (p.battery_temp_c != null && isFinite(Number(p.battery_temp_c))) {
+        const bt = Number(p.battery_temp_c);
+        bTemps.push(bt);
+        tempSeries[i] = bt;
+      }
+      if (p.interior_temp_c != null && isFinite(Number(p.interior_temp_c))) cTemps.push(Number(p.interior_temp_c));
+      if (Number(p.thermal_active) === 1) anyThermal = true;
+    }
+
+    if (!volts.length && !currs.length && !bTemps.length && !cTemps.length) return null;
+
+    const avg = arr => arr.reduce((s, x) => s + x, 0) / arr.length;
+    const voltTxt = volts.length ? (avg(volts).toFixed(1) + " V") : "--";
+    let currTxt = "--";
+    if (currs.length) {
+      const meanC = avg(currs);
+      const peakC = Math.max(...currs.map(Math.abs));
+      const peakFmt = peakC >= 10 ? String(Math.round(peakC)) : peakC.toFixed(1);
+      currTxt = meanC.toFixed(1) + "/" + peakFmt + " A";
+    }
+    const bTempTxt = bTemps.length ? (Math.min(...bTemps).toFixed(1) + "~" + Math.max(...bTemps).toFixed(1) + " °C") : "--";
+    const cTempTxt = cTemps.length ? (Math.min(...cTemps).toFixed(1) + "~" + Math.max(...cTemps).toFixed(1) + " °C") : "--";
+
+    let peakTxt = "实时曲线";
+    if (pwrs.length) {
+      const maxDrive = Math.max(0, ...pwrs);
+      const minRegen = Math.min(0, ...pwrs);
+      peakTxt = minRegen < -0.5
+        ? ("峰 " + maxDrive.toFixed(1) + " / 回 " + minRegen.toFixed(1) + " kW")
+        : ("峰值 " + maxDrive.toFixed(1) + " kW");
+    }
+
+    return {
+      voltTxt,
+      currTxt,
+      bTempTxt,
+      cTempTxt,
+      peakTxt,
+      anyThermal,
+      hasPower: pwrs.length > 0,
+      hasBatTemp: bTemps.length > 0,
+      hasSpark: (pwrs.length >= 2 || bTemps.length >= 2),
+      pwrMin: pwrs.length ? Math.min(0, ...pwrs) : 0,
+      pwrMax: pwrs.length ? Math.max(1, ...pwrs) : 1,
+      tempMin: bTemps.length ? Math.min(...bTemps) : 0,
+      tempMax: bTemps.length ? Math.max(...bTemps) : 1,
+      pwrSeries,
+      tempSeries
+    };
+  }
+
+  function updateBatterySectionForPoints(pts) {
+    currentBatterySummary = computeBatterySummary(pts);
+    const sec = $("dtBatterySection");
+    if (!currentBatterySummary) {
+      sec.classList.add("hidden");
+      $("livePwrWrap").style.display = "none";
+      $("liveBatTempWrap").style.display = "none";
+      return;
+    }
+    $("dtVoltStat").textContent = currentBatterySummary.voltTxt;
+    $("dtCurrStat").textContent = currentBatterySummary.currTxt;
+    $("dtBatTempStat").textContent = currentBatterySummary.bTempTxt;
+    $("dtCabinTempStat").textContent = currentBatterySummary.cTempTxt;
+    $("dtPwrPeakTxt").textContent = currentBatterySummary.peakTxt;
+    $("dtThermalBadge").classList.toggle("hidden", !currentBatterySummary.anyThermal);
+    $("dtSparkWrap").style.display = currentBatterySummary.hasSpark ? "block" : "none";
+    $("livePwrWrap").style.display = currentBatterySummary.hasPower ? "inline" : "none";
+    $("liveBatTempWrap").style.display = currentBatterySummary.hasBatTemp ? "inline" : "none";
+    sec.classList.remove("hidden");
+    requestAnimationFrame(drawBatterySparkline);
+  }
+
+  function drawBatterySparkline() {
+    if (!currentBatterySummary || !currentBatterySummary.hasSpark || !currentPoints.length) return;
+    const sc = $("dtSparkCanvas");
+    if (!sc) return;
+    const rect = sc.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+    const sw = rect.width, sh = rect.height;
+    const targetW = Math.floor(sw * dpr), targetH = Math.floor(sh * dpr);
+    if (sc.width !== targetW || sc.height !== targetH) {
+      sc.width = targetW;
+      sc.height = targetH;
+    }
+    const sctx = sc.getContext("2d");
+    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    sctx.clearRect(0, 0, sw, sh);
+
+    const n = currentPoints.length;
+    const padX = 3, padY = 4;
+    const innerW = Math.max(1, sw - padX * 2);
+    const innerH = Math.max(1, sh - padY * 2);
+    const xOf = idx => padX + (n > 1 ? (idx / (n - 1)) * innerW : innerW * 0.5);
+
+    // 1. 功率面积折线（能量绿 #00C853，含 0 kW 基准虚线区分驱动与动能回收）
+    if (currentBatterySummary.hasPower) {
+      let pMin = currentBatterySummary.pwrMin;
+      let pMax = currentBatterySummary.pwrMax;
+      if (pMax - pMin < 1.0) pMax = pMin + 1.0;
+      const yPwr = val => padY + (1 - (val - pMin) / (pMax - pMin)) * innerH;
+      const yZero = yPwr(0);
+
+      if (pMin < -0.2) {
+        sctx.save();
+        sctx.setLineDash([3, 3]);
+        sctx.strokeStyle = "rgba(255,255,255,0.16)";
+        sctx.lineWidth = 1;
+        sctx.beginPath();
+        sctx.moveTo(padX, yZero);
+        sctx.lineTo(sw - padX, yZero);
+        sctx.stroke();
+        sctx.restore();
+      }
+
+      const ptsP = [];
+      for (let i = 0; i < n; i++) {
+        const v = currentBatterySummary.pwrSeries[i];
+        if (v != null) ptsP.push({ x: xOf(i), y: yPwr(v) });
+      }
+      if (ptsP.length >= 2) {
+        sctx.beginPath();
+        sctx.moveTo(ptsP[0].x, yZero);
+        for (let k = 0; k < ptsP.length; k++) sctx.lineTo(ptsP[k].x, ptsP[k].y);
+        sctx.lineTo(ptsP[ptsP.length - 1].x, yZero);
+        sctx.closePath();
+        sctx.fillStyle = "rgba(0, 200, 83, 0.16)";
+        sctx.fill();
+
+        sctx.beginPath();
+        sctx.moveTo(ptsP[0].x, ptsP[0].y);
+        for (let k = 1; k < ptsP.length; k++) sctx.lineTo(ptsP[k].x, ptsP[k].y);
+        sctx.strokeStyle = "#00c853";
+        sctx.lineWidth = 1.6;
+        sctx.stroke();
+      }
+    }
+
+    // 2. 电池温度趋势线（暖琥珀 #F59E0B）
+    if (currentBatterySummary.hasBatTemp) {
+      let tMin = currentBatterySummary.tempMin;
+      let tMax = currentBatterySummary.tempMax;
+      if (tMax - tMin < 2.0) { tMin -= 1.0; tMax += 1.0; }
+      const yTmp = val => padY + (1 - (val - tMin) / (tMax - tMin)) * innerH;
+      const ptsT = [];
+      for (let i = 0; i < n; i++) {
+        const v = currentBatterySummary.tempSeries[i];
+        if (v != null) ptsT.push({ x: xOf(i), y: yTmp(v) });
+      }
+      if (ptsT.length >= 2) {
+        sctx.beginPath();
+        sctx.moveTo(ptsT[0].x, ptsT[0].y);
+        for (let k = 1; k < ptsT.length; k++) sctx.lineTo(ptsT[k].x, ptsT[k].y);
+        sctx.strokeStyle = "#f59e0b";
+        sctx.lineWidth = 1.4;
+        sctx.stroke();
+      }
+    }
+
+    // 3. 当前回放实时垂直游标
+    if (n > 1) {
+      const clamped = Math.max(0, Math.min(n - 1, progress));
+      const cx = xOf(clamped);
+      sctx.beginPath();
+      sctx.moveTo(cx, 1);
+      sctx.lineTo(cx, sh - 1);
+      sctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
+      sctx.lineWidth = 1.2;
+      sctx.stroke();
+    }
+  }
+
   async function selectTrip(tripId) {
     stopPlayback();
     selectedTripId = tripId;
+    currentBatterySummary = null;
+    $("dtBatterySection").classList.add("hidden");
+    $("livePwrWrap").style.display = "none";
+    $("liveBatTempWrap").style.display = "none";
     applyFiltersAndRenderList();
     const trip = allTrips.find(t => t.id === tripId);
     if (!trip) return;
@@ -975,6 +1263,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       SEG_COLORS.push(speedColor(Number(pts[i].speed_kmh) || 0));
     }
     $("dtPts").textContent = String(pts.length || (trip && trip.point_count) || 0);
+    updateBatterySectionForPoints(pts);
 
     if (pts.length > 0) {
       progress = pts.length - 1; // 默认首次展示全段完整轨迹（点播放从 0 起播）
@@ -1048,6 +1337,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     canvas.height = Math.floor(viewH * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     renderMap();
+    drawBatterySparkline();
   }
   window.addEventListener("resize", resizeCanvas);
 
@@ -1208,6 +1498,19 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     renderMap();
   });
 
+  function lerpNullable(p0, p1, key, frac) {
+    const v0 = (p0 && p0[key] != null && isFinite(Number(p0[key]))) ? Number(p0[key]) : null;
+    const v1 = (p1 && p1[key] != null && isFinite(Number(p1[key]))) ? Number(p1[key]) : null;
+    if (v0 != null && v1 != null) return v0 + (v1 - v0) * frac;
+    return v0 != null ? v0 : v1;
+  }
+
+  function fmtHHMMSS(ms) {
+    if (!ms) return "--:--";
+    const d = new Date(ms);
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+  }
+
   // 回放控制
   function updatePlaybackHud() {
     if (!currentPoints.length) return;
@@ -1220,18 +1523,48 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const i0 = Math.floor(clamped);
     const i1 = Math.min(currentPoints.length - 1, i0 + 1);
     const f = clamped - i0;
-    const curTs = (currentPoints[i0].ts_ms || t0) + ((currentPoints[i1].ts_ms || t0) - (currentPoints[i0].ts_ms || t0)) * f;
+    const p0 = currentPoints[i0];
+    const p1 = currentPoints[i1];
+    const curTs = (p0.ts_ms || t0) + ((p1.ts_ms || t0) - (p0.ts_ms || t0)) * f;
     $("timeCur").textContent = fmtMMSS((curTs - t0) / 1000);
     $("timeTotal").textContent = fmtMMSS((tEnd - t0) / 1000);
 
     const isAtEnd = !playing && clamped >= currentPoints.length - 1;
-    const spd0 = Number(currentPoints[i0].speed_kmh) || 0;
-    const spd1 = Number(currentPoints[i1].speed_kmh) || 0;
+    const spd0 = Number(p0.speed_kmh) || 0;
+    const spd1 = Number(p1.speed_kmh) || 0;
     const spd = isAtEnd ? 0 : Math.round(spd0 + (spd1 - spd0) * f);
     $("liveSpd").textContent = spd + " km/h";
-    const soc = currentPoints[i0].soc != null ? Math.round(currentPoints[i0].soc) + "%" : "--%";
+    const socVal = lerpNullable(p0, p1, "soc", f);
+    const soc = socVal != null ? Math.round(socVal) + "%" : "--%";
     $("liveSoc").textContent = soc;
     $("btnPlay").textContent = playing ? "⏸" : "▶";
+    $("dtInlinePlayBtn").textContent = playing ? "暂停" : "回放";
+
+    if (currentBatterySummary) {
+      const liveV = lerpNullable(p0, p1, "voltage_v", f);
+      const liveA = lerpNullable(p0, p1, "current_a", f);
+      const liveP = (liveV != null && liveA != null) ? ((liveV * liveA) / 1000) : null;
+      const liveBt = lerpNullable(p0, p1, "battery_temp_c", f);
+      const liveCt = lerpNullable(p0, p1, "interior_temp_c", f);
+
+      $("dtLiveVolt").textContent = liveV != null ? (liveV.toFixed(1) + " V") : "--";
+      $("dtLiveCurr").textContent = liveA != null ? (liveA.toFixed(1) + " A") : "--";
+      const pwrEl = $("dtLivePwr");
+      if (liveP != null) {
+        pwrEl.textContent = liveP.toFixed(1) + " kW";
+        pwrEl.classList.toggle("regen", liveP < -0.2);
+        $("livePwr").textContent = liveP.toFixed(1) + " kW";
+      } else {
+        pwrEl.textContent = "--";
+        pwrEl.classList.remove("regen");
+        $("livePwr").textContent = "-- kW";
+      }
+      $("dtLiveBatTemp").textContent = liveBt != null ? (liveBt.toFixed(1) + " °C") : "--";
+      $("liveBatTemp").textContent = liveBt != null ? (liveBt.toFixed(1) + "°C") : "--°C";
+      $("dtLiveCabinTemp").textContent = liveCt != null ? (liveCt.toFixed(1) + " °C") : "--";
+      $("dtLiveClock").textContent = fmtHHMMSS(curTs);
+      drawBatterySparkline();
+    }
   }
 
   function stepPlayback(nowMs) {
@@ -1257,7 +1590,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     updatePlaybackHud();
   }
 
-  $("btnPlay").addEventListener("click", function() {
+  function togglePlayback() {
     if (currentPoints.length < 2) return;
     if (!playing && progress >= currentPoints.length - 1 - 0.01) {
       progress = 0;
@@ -1271,7 +1604,38 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       renderMap();
     }
     updatePlaybackHud();
-  });
+  }
+
+  $("btnPlay").addEventListener("click", togglePlayback);
+  $("dtInlinePlayBtn").addEventListener("click", togglePlayback);
+
+  (function bindSparklineScrub() {
+    const sc = $("dtSparkCanvas");
+    if (!sc) return;
+    let scrubbing = false;
+    function scrubAt(clientX) {
+      if (currentPoints.length < 2) return;
+      const rect = sc.getBoundingClientRect();
+      if (rect.width <= 6) return;
+      const frac = Math.max(0, Math.min(1, (clientX - rect.left - 3) / Math.max(1, rect.width - 6)));
+      playing = false;
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      progress = frac * (currentPoints.length - 1);
+      updatePlaybackHud();
+      renderMap();
+    }
+    sc.addEventListener("pointerdown", function(ev) {
+      scrubbing = true;
+      sc.setPointerCapture(ev.pointerId);
+      scrubAt(ev.clientX);
+    });
+    sc.addEventListener("pointermove", function(ev) {
+      if (!scrubbing) return;
+      scrubAt(ev.clientX);
+    });
+    sc.addEventListener("pointerup", () => { scrubbing = false; });
+    sc.addEventListener("pointercancel", () => { scrubbing = false; });
+  })();
 
   $("scrubRange").addEventListener("input", function(ev) {
     if (currentPoints.length < 2) return;

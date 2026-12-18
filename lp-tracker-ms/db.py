@@ -119,7 +119,12 @@ POSTGRES_DDL = [
         soc DOUBLE PRECISION,
         mileage_km DOUBLE PRECISION,
         gear TEXT,
-        coord_system TEXT NOT NULL DEFAULT 'GCJ02'
+        coord_system TEXT NOT NULL DEFAULT 'GCJ02',
+        voltage_v DOUBLE PRECISION,
+        current_a DOUBLE PRECISION,
+        battery_temp_c DOUBLE PRECISION,
+        interior_temp_c DOUBLE PRECISION,
+        thermal_active INTEGER
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_trips_vin_start ON trips (vin, start_time_ms DESC)",
@@ -129,6 +134,11 @@ POSTGRES_DDL = [
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS end_fuel_soc DOUBLE PRECISION",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS start_location TEXT",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS end_location TEXT",
+    "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS voltage_v DOUBLE PRECISION",
+    "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS current_a DOUBLE PRECISION",
+    "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS battery_temp_c DOUBLE PRECISION",
+    "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS interior_temp_c DOUBLE PRECISION",
+    "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS thermal_active INTEGER",
     """
     CREATE TABLE IF NOT EXISTS charge_cycles (
         id BIGSERIAL PRIMARY KEY,
@@ -274,7 +284,12 @@ SQLITE_DDL = [
         soc REAL,
         mileage_km REAL,
         gear TEXT,
-        coord_system TEXT NOT NULL DEFAULT 'GCJ02'
+        coord_system TEXT NOT NULL DEFAULT 'GCJ02',
+        voltage_v REAL,
+        current_a REAL,
+        battery_temp_c REAL,
+        interior_temp_c REAL,
+        thermal_active INTEGER
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_trips_vin_start ON trips (vin, start_time_ms DESC)",
@@ -559,6 +574,18 @@ class TrackerDatabase:
                 charge_cols = {row["name"] for row in cur.fetchall()}
                 if "energy_slices_json" not in charge_cols:
                     cur.execute("ALTER TABLE charge_cycles ADD COLUMN energy_slices_json TEXT")
+                cur.execute("PRAGMA table_info(track_points)")
+                pt_cols = {row["name"] for row in cur.fetchall()}
+                if "voltage_v" not in pt_cols:
+                    cur.execute("ALTER TABLE track_points ADD COLUMN voltage_v REAL")
+                if "current_a" not in pt_cols:
+                    cur.execute("ALTER TABLE track_points ADD COLUMN current_a REAL")
+                if "battery_temp_c" not in pt_cols:
+                    cur.execute("ALTER TABLE track_points ADD COLUMN battery_temp_c REAL")
+                if "interior_temp_c" not in pt_cols:
+                    cur.execute("ALTER TABLE track_points ADD COLUMN interior_temp_c REAL")
+                if "thermal_active" not in pt_cols:
+                    cur.execute("ALTER TABLE track_points ADD COLUMN thermal_active INTEGER")
             cur.close()
 
         self._run_with_retry(_exec)
@@ -1026,12 +1053,18 @@ class TrackerDatabase:
                 trip_id = int(row["id"])
 
             if initial_point and initial_point.lat is not None and initial_point.lon is not None:
+                init_thermal = (
+                    1
+                    if initial_point.battery_thermal_active is True
+                    else (0 if initial_point.battery_thermal_active is False else None)
+                )
                 cur.execute(
                     self._sql(
                         """
                         INSERT INTO track_points (
-                            trip_id, vin, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            trip_id, vin, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system,
+                            voltage_v, current_a, battery_temp_c, interior_temp_c, thermal_active
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                         """
                     ),
                     (
@@ -1045,6 +1078,11 @@ class TrackerDatabase:
                         initial_point.mileage_km,
                         initial_point.gear,
                         initial_point.coord_system,
+                        initial_point.battery_voltage_v,
+                        initial_point.battery_current_a,
+                        initial_point.min_battery_temp_c,
+                        initial_point.interior_temp_c,
+                        init_thermal,
                     ),
                 )
             cur.close()
@@ -1075,6 +1113,11 @@ class TrackerDatabase:
                 "updated_at_ms": ts_now,
             }
             if initial_point and initial_point.lat is not None and initial_point.lon is not None:
+                init_thermal = (
+                    1
+                    if initial_point.battery_thermal_active is True
+                    else (0 if initial_point.battery_thermal_active is False else None)
+                )
                 self._last_point_by_trip_id[created_id] = {
                     "trip_id": created_id,
                     "vin": vin,
@@ -1086,6 +1129,11 @@ class TrackerDatabase:
                     "mileage_km": initial_point.mileage_km,
                     "gear": initial_point.gear,
                     "coord_system": initial_point.coord_system,
+                    "voltage_v": initial_point.battery_voltage_v,
+                    "current_a": initial_point.battery_current_a,
+                    "battery_temp_c": initial_point.min_battery_temp_c,
+                    "interior_temp_c": initial_point.interior_temp_c,
+                    "thermal_active": init_thermal,
                 }
             else:
                 self._last_point_by_trip_id[created_id] = None
@@ -1101,6 +1149,11 @@ class TrackerDatabase:
             return
         ts_now = now_ms()
         speed_val = max(0.0, sample.speed_kmh or 0.0)
+        thermal_int = (
+            1
+            if sample.battery_thermal_active is True
+            else (0 if sample.battery_thermal_active is False else None)
+        )
 
         def _exec(conn: Any) -> None:
             cur = conn.cursor()
@@ -1108,8 +1161,9 @@ class TrackerDatabase:
                 self._sql(
                     """
                     INSERT INTO track_points (
-                        trip_id, vin, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        trip_id, vin, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system,
+                        voltage_v, current_a, battery_temp_c, interior_temp_c, thermal_active
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """
                 ),
                 (
@@ -1123,6 +1177,11 @@ class TrackerDatabase:
                     sample.mileage_km,
                     sample.gear,
                     sample.coord_system,
+                    sample.battery_voltage_v,
+                    sample.battery_current_a,
+                    sample.min_battery_temp_c,
+                    sample.interior_temp_c,
+                    thermal_int,
                 ),
             )
             cur.execute(
@@ -1184,6 +1243,11 @@ class TrackerDatabase:
                 "mileage_km": sample.mileage_km,
                 "gear": sample.gear,
                 "coord_system": sample.coord_system,
+                "voltage_v": sample.battery_voltage_v,
+                "current_a": sample.battery_current_a,
+                "battery_temp_c": sample.min_battery_temp_c,
+                "interior_temp_c": sample.interior_temp_c,
+                "thermal_active": thermal_int,
             }
             cached_trip = self._active_trip_by_vin.get(sample.vin)
             if cached_trip is not None and int(cached_trip.get("id") or 0) == tid:
@@ -1466,13 +1530,19 @@ class TrackerDatabase:
                     if cached_last is None or int(cached_last.get("ts_ms") or 0) <= safe_after:
                         return []
 
+        select_cols = (
+            "trip_id, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system, "
+            "voltage_v, current_a, battery_temp_c, interior_temp_c, thermal_active"
+        )
+        optional_battery_cols = ("voltage_v", "current_a", "battery_temp_c", "interior_temp_c", "thermal_active")
+
         def _exec(conn: Any) -> List[Dict[str, Any]]:
             cur = conn.cursor()
             if trip_id is not None and safe_after is not None:
                 cur.execute(
                     self._sql(
-                        """
-                        SELECT trip_id, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system
+                        f"""
+                        SELECT {select_cols}
                         FROM track_points
                         WHERE trip_id = %s AND ts_ms > %s
                         ORDER BY ts_ms ASC, id ASC
@@ -1484,8 +1554,8 @@ class TrackerDatabase:
             elif trip_id is not None:
                 cur.execute(
                     self._sql(
-                        """
-                        SELECT trip_id, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system
+                        f"""
+                        SELECT {select_cols}
                         FROM track_points
                         WHERE trip_id = %s
                         ORDER BY ts_ms ASC, id ASC
@@ -1497,8 +1567,8 @@ class TrackerDatabase:
             elif vin and start_ms is not None and end_ms is not None:
                 cur.execute(
                     self._sql(
-                        """
-                        SELECT trip_id, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system
+                        f"""
+                        SELECT {select_cols}
                         FROM track_points
                         WHERE vin = %s AND ts_ms >= %s AND ts_ms <= %s
                         ORDER BY ts_ms ASC, id ASC
@@ -1510,8 +1580,8 @@ class TrackerDatabase:
             elif vin:
                 cur.execute(
                     self._sql(
-                        """
-                        SELECT trip_id, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system
+                        f"""
+                        SELECT {select_cols}
                         FROM track_points
                         WHERE vin = %s
                         ORDER BY ts_ms DESC, id DESC
@@ -1524,7 +1594,13 @@ class TrackerDatabase:
                 cur.close()
                 return []
 
-            rows = [dict(r) for r in cur.fetchall()]
+            rows: List[Dict[str, Any]] = []
+            for r in cur.fetchall():
+                item = dict(r)
+                for opt_key in optional_battery_cols:
+                    if item.get(opt_key) is None:
+                        item.pop(opt_key, None)
+                rows.append(item)
             cur.close()
             if trip_id is None and (start_ms is None or end_ms is None):
                 rows.reverse()

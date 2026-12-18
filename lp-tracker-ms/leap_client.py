@@ -293,6 +293,60 @@ def _parse_battery_temp_c(value: Any) -> Optional[float]:
     return None
 
 
+def _parse_battery_voltage_v(value: Any) -> Optional[float]:
+    """解析已验证动力电池包总端电压（1177 / batteryVoltage），过滤 0V 下电静默与 CAN 未初始化极值。"""
+    if value is None or isinstance(value, bool):
+        return None
+    txt = str(value).strip()
+    if not txt or txt == "--":
+        return None
+    txt = txt.removesuffix("V").removesuffix("v").strip()
+    num = _to_float(txt)
+    if num is not None and 80.0 <= num <= 1200.0:
+        return round(num, 1)
+    return None
+
+
+def _parse_battery_current_a(value: Any) -> Optional[float]:
+    """解析已验证动力电池充放电实时电流（1178 / batteryCurrent，保留正负方向：正=放电驱动，负=动能回收/充电）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    txt = str(value).strip()
+    if not txt or txt == "--":
+        return None
+    txt = txt.removesuffix("A").removesuffix("a").strip()
+    num = _to_float(txt)
+    if num is not None and -1200.0 <= num <= 1200.0:
+        return round(num, 1)
+    return None
+
+
+def _parse_cabin_temp_c(value: Any) -> Optional[float]:
+    """解析已验证座舱内实测温度（1349 / interiorTemp，兼容老款 T03 minSingleTemp）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    txt = str(value).strip()
+    if not txt or txt == "--":
+        return None
+    txt = txt.replace("°C", "").replace("℃", "").replace("C", "").strip()
+    num = _to_float(txt)
+    if num is not None and -45.0 <= num <= 85.0:
+        return round(num, 1)
+    return None
+
+
+def _parse_battery_thermal_active(value: Any) -> Optional[bool]:
+    """严格对齐 BatteryPreheatState.fromRaw（1186 / batteryThermalRequest：4=加热运行中，0=未激活）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    txt = str(value).strip()
+    if txt in ("4", "4.0"):
+        return True
+    if txt in ("0", "0.0"):
+        return False
+    return None
+
+
 @dataclass
 class OldAuth:
     account_id: str
@@ -468,6 +522,10 @@ class TelemetrySample:
     rr_pressure_kpa: Optional[float] = None
     min_battery_temp_c: Optional[float] = None
     charging_power_kw: Optional[float] = None
+    battery_voltage_v: Optional[float] = None
+    battery_current_a: Optional[float] = None
+    interior_temp_c: Optional[float] = None
+    battery_thermal_active: Optional[bool] = None
 
 
 def _find_object(root: Any, predicate: Callable[[Dict[str, Any]], bool]) -> Optional[Dict[str, Any]]:
@@ -631,6 +689,23 @@ def parse_telemetry(
     min_battery_temp_c = _parse_battery_temp_c(
         signal_map.get("1182") if signal_map.get("1182") is not None else signal_map.get("minBatteryTemp")
     )
+    raw_voltage = signal_map.get("1177") if signal_map.get("1177") is not None else signal_map.get("batteryVoltage")
+    raw_current = signal_map.get("1178") if signal_map.get("1178") is not None else signal_map.get("batteryCurrent")
+    battery_voltage_v = _parse_battery_voltage_v(raw_voltage)
+    battery_current_a = _parse_battery_current_a(raw_current)
+    raw_interior = (
+        signal_map.get("1349")
+        if signal_map.get("1349") is not None
+        else (
+            signal_map.get("interiorTemp")
+            if signal_map.get("interiorTemp") is not None
+            else signal_map.get("minSingleTemp")
+        )
+    )
+    interior_temp_c = _parse_cabin_temp_c(raw_interior)
+    battery_thermal_active = _parse_battery_thermal_active(
+        signal_map.get("1186") if signal_map.get("1186") is not None else signal_map.get("batteryThermalRequest")
+    )
 
     has_positive_speed = speed_kmh is not None and speed_kmh > 0.0
     in_driving_gear = gear in DRIVING_GEARS
@@ -660,6 +735,10 @@ def parse_telemetry(
         rr_pressure_kpa=rr_pressure_kpa,
         min_battery_temp_c=min_battery_temp_c,
         charging_power_kw=round(power_kw, 3) if (power_kw is not None and power_kw >= 0.0) else None,
+        battery_voltage_v=battery_voltage_v,
+        battery_current_a=battery_current_a,
+        interior_temp_c=interior_temp_c,
+        battery_thermal_active=battery_thermal_active,
     )
 
 
