@@ -2,8 +2,8 @@
   "versionName": "5.6.0",
   "versionCode": 5006000,
   "tagName": "v5.6.0",
-  "publishedAt": "2026-12-17T14:30:06Z",
+  "publishedAt": "2026-12-18T00:00:00Z",
   "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.6.0/-5.6.0.apk",
-  "sha256": "8bffefa5d11b91e78e29bb90f76b64f341303d7617b1368682c78d9578bf20fc",
+  "sha256": "4c3d1449ca40d54f5344ef7754f4db4f6bb45b0f4c2c97e3aba967e813b16fdc",
   "updateDescription": "1. 动态轨迹新增魔搭(推荐)国内免魔法极速部署方案及页内图文部署教程\n2. 支持魔搭与 Hugging Face 双轨迹服务独立保存、一键切换与异地增量热备\n3. 轨迹采集服务端升级自包含网页端行程与充电轨迹工作台看板"
 }
