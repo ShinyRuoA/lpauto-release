@@ -8,9 +8,10 @@
 
 ---
 
-## 📥 官方唯一下载渠道
+## 📥 官方下载渠道
 
-- **GitHub Releases 官方发布页**：**[点击前往下载最新签名正式版 APK](https://github.com/stephenwang1011/lpauto-release/releases/latest)**（应用内置后台自动检测新版本、多线路加速下载与 SHA-256 签名完整性校验）
+- **蒲公英国内极速下载（推荐 · 免代理高速直下）**：**[https://www.pgyer.com/lingpaozhikong](https://www.pgyer.com/lingpaozhikong)**（应用内置后台自动检测蒲公英最新版本并支持应用内直载与官方签名校验覆盖升级）
+- **GitHub Releases 官方发布页**：**[点击前往查看最新正式版 Release](https://github.com/stephenwang1011/lpauto-release/releases/latest)**（仅保留当前最新正式版本）
 
 ---
 
@@ -99,7 +100,7 @@
 | 系统要求 | Android 8.0 及以上（`Android 8.0 ~ Android 15+`） |
 | 安装包体积 | 约 `3.0 MiB`（`arm64-v8a` / `armeabi-v7a`） |
 | 最新发布版本 | [![GitHub 最新版本](https://img.shields.io/github/v/release/stephenwang1011/lpauto-release?label=Release)](https://github.com/stephenwang1011/lpauto-release/releases/latest) |
-| 官方下载地址 | [GitHub Releases 最新正式版](https://github.com/stephenwang1011/lpauto-release/releases/latest) |
+| 官方下载地址 | [蒲公英国内高速下载（推荐）](https://www.pgyer.com/lingpaozhikong) · [GitHub Releases 最新版](https://github.com/stephenwang1011/lpauto-release/releases/latest) |
 
 ---
 
