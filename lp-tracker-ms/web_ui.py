@@ -208,6 +208,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .map-tool-btn:last-child { border-bottom: none; }
   .map-tool-btn:hover { background: var(--bg-hover); }
+  .map-tool-btn.active { background: rgba(0, 200, 83, 0.18); color: #4ade80; }
 
   /* 右上角悬浮行程详情卡 */
   .detail-card {
@@ -449,6 +450,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <button id="btnZoomIn" class="map-tool-btn" type="button" title="放大">+</button>
         <button id="btnZoomOut" class="map-tool-btn" type="button" title="缩小">−</button>
         <button id="btnFit" class="map-tool-btn" type="button" title="居中适配整段轨迹" style="font-size:14px;">⊡</button>
+        <button id="btnFollowCar" class="map-tool-btn" type="button" title="回放时镜头自动跟随车辆" style="font-size:13px;">➤</button>
         <button id="btnMapTheme" class="map-tool-btn" type="button" title="切换浅色/深色地图底图" style="font-size:13px;">☀</button>
       </div>
 
@@ -618,10 +620,15 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   let rafId = 0;
   let lastFrameMs = 0;
   let basePtsPerSec = 1.0;
+  let currentTripIsLive = false;
+  let followCar = false;
+  let curAngle = 0;
+  let angleInitialized = false;
 
   const tileCache = new Map();
   const trackCache = new Map();
   const BASE_X = [], BASE_Y = [], SEG_COLORS = [];
+  const SEG_C1X = [], SEG_C1Y = [], SEG_C2X = [], SEG_C2Y = [];
 
   const $ = (id) => document.getElementById(id);
   const canvas = $("mapCanvas");
@@ -1254,19 +1261,276 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     return "#ef4444";
   }
 
+  // 与手机 App (TrackReplayDialog) 同款向心 Catmull-Rom + 路口圆角 + 180° 掉头贝塞尔样条拟合
+  function rebuildSplineControls() {
+    const n = BASE_X.length;
+    SEG_C1X.length = 0; SEG_C1Y.length = 0; SEG_C2X.length = 0; SEG_C2Y.length = 0;
+    if (n < 2) return;
+    const refLat = currentPoints.length ? (Number(currentPoints[0].lat) || 30.0) : 30.0;
+    const cosLat = Math.max(0.2, Math.cos(refLat * Math.PI / 180));
+    const metersPerUnit = (40075016.686 * cosLat) / 256.0;
+    const eps = 0.20 / metersPerUnit;
+    const minRoadArm = 5.0 / metersPerUnit;
+    const minCornerSpan = 15.0 / metersPerUnit;
+    const maxTurnSpan = 360.0 / metersPerUnit;
+    const maxUturnSpan = 160.0 / metersPerUnit;
+    const minUturnSpan = 6.0 / metersPerUnit;
+    const maxUturnArm = 95.0 / metersPerUnit;
+    const maxGeneralArm = 85.0 / metersPerUnit;
+    const TENSION = 0.85;
+    const STRAIGHT_MIN_COS = 0.970;
+
+    function findPrevDistinct(idx) {
+      for (let k = idx - 1; k >= 0; k--) {
+        if (Math.hypot(BASE_X[idx] - BASE_X[k], BASE_Y[idx] - BASE_Y[k]) > eps) return k;
+      }
+      return -1;
+    }
+    function findNextDistinct(idx) {
+      for (let k = idx + 1; k < n; k++) {
+        if (Math.hypot(BASE_X[k] - BASE_X[idx], BASE_Y[k] - BASE_Y[idx]) > eps) return k;
+      }
+      return -1;
+    }
+
+    const lockedStartX = new Array(n - 1).fill(NaN);
+    const lockedStartY = new Array(n - 1).fill(NaN);
+    const lockedEndX = new Array(n - 1).fill(NaN);
+    const lockedEndY = new Array(n - 1).fill(NaN);
+
+    for (let i = 0; i < n - 1; i++) {
+      const p0x = BASE_X[i], p0y = BASE_Y[i];
+      const p1x = BASE_X[i + 1], p1y = BASE_Y[i + 1];
+      const dx = p1x - p0x, dy = p1y - p0y;
+      const segLen = Math.hypot(dx, dy);
+      if (segLen <= eps) {
+        SEG_C1X.push(p0x); SEG_C1Y.push(p0y);
+        SEG_C2X.push(p1x); SEG_C2Y.push(p1y);
+        continue;
+      }
+      const prevIdx = findPrevDistinct(i);
+      const nextIdx = findNextDistinct(i + 1);
+      const cx = dx / segLen, cy = dy / segLen;
+      let hasIn = false, uInX = cx, uInY = cy, isStraightApproach = true;
+      if (prevIdx >= 0) {
+        const vx = p0x - BASE_X[prevIdx], vy = p0y - BASE_Y[prevIdx];
+        const len = Math.hypot(vx, vy);
+        if (len >= minRoadArm) {
+          hasIn = true; uInX = vx / len; uInY = vy / len;
+          const prev2Idx = findPrevDistinct(prevIdx);
+          if (prev2Idx >= 0) {
+            const v2x = BASE_X[prevIdx] - BASE_X[prev2Idx], v2y = BASE_Y[prevIdx] - BASE_Y[prev2Idx];
+            const len2 = Math.hypot(v2x, v2y);
+            if (len2 >= minRoadArm) isStraightApproach = ((v2x * uInX + v2y * uInY) / len2) >= STRAIGHT_MIN_COS;
+          }
+        }
+      }
+      let hasOut = false, uOutX = cx, uOutY = cy, isStraightExit = true;
+      if (nextIdx >= 0) {
+        const vx = BASE_X[nextIdx] - p1x, vy = BASE_Y[nextIdx] - p1y;
+        const len = Math.hypot(vx, vy);
+        if (len >= minRoadArm) {
+          hasOut = true; uOutX = vx / len; uOutY = vy / len;
+          const next2Idx = findNextDistinct(nextIdx);
+          if (next2Idx >= 0) {
+            const v2x = BASE_X[next2Idx] - BASE_X[nextIdx], v2y = BASE_Y[next2Idx] - BASE_Y[nextIdx];
+            const len2 = Math.hypot(v2x, v2y);
+            if (len2 >= minRoadArm) isStraightExit = ((uOutX * v2x + uOutY * v2y) / len2) >= STRAIGHT_MIN_COS;
+          }
+        }
+      }
+
+      const prevWasLocked = i > 0 && !isNaN(lockedEndX[i - 1]);
+      if (!prevWasLocked) {
+        if (hasIn && hasOut && segLen >= minUturnSpan && segLen <= maxUturnSpan) {
+          const dotInOut = Math.max(-1, Math.min(1, uInX * uOutX + uInY * uOutY));
+          const dotInChord = uInX * cx + uInY * cy;
+          const dotChordOut = cx * uOutX + cy * uOutY;
+          if (dotInOut < -0.35 && dotInChord > -0.75 && dotChordOut > -0.75) {
+            const alongIn = dx * uInX + dy * uInY;
+            const lateralW = Math.hypot(dx - alongIn * uInX, dy - alongIn * uInY);
+            const radius = Math.max(lateralW * 0.5, segLen * 0.25);
+            const bezierArc = (4.0 / 3.0) * radius;
+            const armCap = Math.min(segLen * 1.35, maxUturnArm);
+            const arm0 = Math.max(segLen * 0.25, Math.min(armCap, Math.max(0, alongIn) + bezierArc));
+            const arm1 = Math.max(segLen * 0.25, Math.min(armCap, Math.max(0, -alongIn) + bezierArc));
+            lockedStartX[i] = uInX; lockedStartY[i] = uInY;
+            lockedEndX[i] = uOutX; lockedEndY[i] = uOutY;
+            SEG_C1X.push(p0x + arm0 * uInX); SEG_C1Y.push(p0y + arm0 * uInY);
+            SEG_C2X.push(p1x - arm1 * uOutX); SEG_C2Y.push(p1y - arm1 * uOutY);
+            continue;
+          }
+        }
+        if (hasIn && hasOut && isStraightApproach && isStraightExit && segLen >= minCornerSpan && segLen <= maxTurnSpan) {
+          const cross1 = uInX * cy - uInY * cx;
+          const cross2 = cx * uOutY - cy * uOutX;
+          const denom = uInX * uOutY - uInY * uOutX;
+          const dotInOutRaw = uInX * uOutX + uInY * uOutY;
+          if (cross1 * cross2 > 1e-4 && Math.abs(denom) > 0.45 && dotInOutRaw <= 0.885) {
+            const s0 = (dx * uOutY - dy * uOutX) / denom;
+            const s1 = (uInX * dy - uInY * dx) / denom;
+            if (s0 > 0 && s1 > 0 && s0 <= segLen * 1.85 && s1 <= segLen * 1.85) {
+              const dotInOut = Math.max(-0.95, Math.min(0.95, dotInOutRaw));
+              const theta = Math.acos(dotInOut);
+              const tanHalf = Math.max(1e-4, Math.tan(theta * 0.5));
+              const kappa = Math.max(0.38, Math.min(0.67, (4.0 / 3.0) * (Math.tan(theta * 0.25) / tanHalf)));
+              const rTurn = Math.min(s0, s1);
+              const arm0 = Math.max(segLen * 0.12, Math.min(segLen * 0.92, s0 - (1.0 - kappa) * rTurn));
+              const arm1 = Math.max(segLen * 0.12, Math.min(segLen * 0.92, s1 - (1.0 - kappa) * rTurn));
+              lockedStartX[i] = uInX; lockedStartY[i] = uInY;
+              lockedEndX[i] = uOutX; lockedEndY[i] = uOutY;
+              SEG_C1X.push(p0x + arm0 * uInX); SEG_C1Y.push(p0y + arm0 * uInY);
+              SEG_C2X.push(p1x - arm1 * uOutX); SEG_C2Y.push(p1y - arm1 * uOutY);
+              continue;
+            }
+          }
+        }
+      }
+
+      const pPrevX = prevIdx >= 0 ? BASE_X[prevIdx] : (p0x - dx);
+      const pPrevY = prevIdx >= 0 ? BASE_Y[prevIdx] : (p0y - dy);
+      const pNextX = nextIdx >= 0 ? BASE_X[nextIdx] : (p1x + dx);
+      const pNextY = nextIdx >= 0 ? BASE_Y[nextIdx] : (p1y + dy);
+      const dt0 = Math.sqrt(Math.max(Math.hypot(p0x - pPrevX, p0y - pPrevY), eps));
+      const dt1 = Math.sqrt(segLen);
+      const dt2 = Math.sqrt(Math.max(Math.hypot(pNextX - p1x, pNextY - p1y), eps));
+
+      let m0x = TENSION * dt1 * ((p0x - pPrevX) / dt0 - (p1x - pPrevX) / (dt0 + dt1) + dx / dt1);
+      let m0y = TENSION * dt1 * ((p0y - pPrevY) / dt0 - (p1y - pPrevY) / (dt0 + dt1) + dy / dt1);
+      let m1x = TENSION * dt1 * (dx / dt1 - (pNextX - p0x) / (dt1 + dt2) + (pNextX - p1x) / dt2);
+      let m1y = TENSION * dt1 * (dy / dt1 - (pNextY - p0y) / (dt1 + dt2) + (pNextY - p1y) / dt2);
+
+      const maxTan = Math.min(segLen * 1.10, maxGeneralArm * 3.0);
+      const m0Len = Math.hypot(m0x, m0y);
+      if (m0Len > maxTan && m0Len > 1e-12) { const sc = maxTan / m0Len; m0x *= sc; m0y *= sc; }
+      const m1Len = Math.hypot(m1x, m1y);
+      if (m1Len > maxTan && m1Len > 1e-12) { const sc = maxTan / m1Len; m1x *= sc; m1y *= sc; }
+
+      SEG_C1X.push(p0x + m0x / 3.0); SEG_C1Y.push(p0y + m0y / 3.0);
+      SEG_C2X.push(p1x - m1x / 3.0); SEG_C2Y.push(p1y - m1y / 3.0);
+    }
+
+    for (let i = 0; i < n - 1; i++) {
+      const segLen = Math.hypot(BASE_X[i + 1] - BASE_X[i], BASE_Y[i + 1] - BASE_Y[i]);
+      if (segLen <= eps) continue;
+      const arm = Math.min(segLen * (TENSION / 3.0), maxGeneralArm);
+      if (i > 0 && isNaN(lockedStartX[i]) && !isNaN(lockedEndX[i - 1])) {
+        SEG_C1X[i] = BASE_X[i] + arm * lockedEndX[i - 1];
+        SEG_C1Y[i] = BASE_Y[i] + arm * lockedEndY[i - 1];
+      }
+      if (i + 1 < n - 1 && isNaN(lockedEndX[i]) && !isNaN(lockedStartX[i + 1])) {
+        SEG_C2X[i] = BASE_X[i + 1] - arm * lockedStartX[i + 1];
+        SEG_C2Y[i] = BASE_Y[i + 1] - arm * lockedStartY[i + 1];
+      }
+    }
+  }
+
+  function interpolatePoint(prog) {
+    if (!BASE_X.length) return null;
+    if (BASE_X.length === 1) {
+      return { i0: 0, i1: 0, t: 0, bx: BASE_X[0], by: BASE_Y[0], q0x: BASE_X[0], q0y: BASE_Y[0], r0x: BASE_X[0], r0y: BASE_Y[0], tx: 0, ty: 0 };
+    }
+    const maxI = BASE_X.length - 1;
+    const clamped = Math.max(0, Math.min(maxI, prog));
+    if (clamped >= maxI) {
+      const lastSeg = maxI - 1;
+      let tx = BASE_X[maxI] - (lastSeg < SEG_C2X.length ? SEG_C2X[lastSeg] : BASE_X[lastSeg]);
+      let ty = BASE_Y[maxI] - (lastSeg < SEG_C2Y.length ? SEG_C2Y[lastSeg] : BASE_Y[lastSeg]);
+      if (Math.hypot(tx, ty) <= 1e-11) {
+        tx = BASE_X[maxI] - BASE_X[lastSeg];
+        ty = BASE_Y[maxI] - BASE_Y[lastSeg];
+      }
+      return { i0: maxI, i1: maxI, t: 0, bx: BASE_X[maxI], by: BASE_Y[maxI], q0x: BASE_X[maxI], q0y: BASE_Y[maxI], r0x: BASE_X[maxI], r0y: BASE_Y[maxI], tx, ty };
+    }
+    const i0 = Math.floor(clamped);
+    const i1 = Math.min(maxI, i0 + 1);
+    const t = clamped - i0;
+    const p0x = BASE_X[i0], p0y = BASE_Y[i0];
+    const p1x = BASE_X[i1], p1y = BASE_Y[i1];
+    const c1x = i0 < SEG_C1X.length ? SEG_C1X[i0] : p0x;
+    const c1y = i0 < SEG_C1Y.length ? SEG_C1Y[i0] : p0y;
+    const c2x = i0 < SEG_C2X.length ? SEG_C2X[i0] : p1x;
+    const c2y = i0 < SEG_C2Y.length ? SEG_C2Y[i0] : p1y;
+
+    const q0x = p0x + (c1x - p0x) * t;
+    const q0y = p0y + (c1y - p0y) * t;
+    const q1x = c1x + (c2x - c1x) * t;
+    const q1y = c1y + (c2y - c1y) * t;
+    const q2x = c2x + (p1x - c2x) * t;
+    const q2y = c2y + (p1y - c2y) * t;
+    const r0x = q0x + (q1x - q0x) * t;
+    const r0y = q0y + (q1y - q0y) * t;
+    const r1x = q1x + (q2x - q1x) * t;
+    const r1y = q1y + (q2y - q1y) * t;
+    const bx = r0x + (r1x - r0x) * t;
+    const by = r0y + (r1y - r0y) * t;
+    let tx = r1x - r0x;
+    let ty = r1y - r0y;
+    if (Math.hypot(tx, ty) <= 1e-11) {
+      tx = p1x - p0x;
+      ty = p1y - p0y;
+    }
+    return { i0, i1, t, bx, by, q0x, q0y, r0x, r0y, tx, ty };
+  }
+
+  function shortestAngleDiff(from, to) {
+    let diff = (to - from + Math.PI) % (Math.PI * 2) - Math.PI;
+    if (diff < -Math.PI) diff += Math.PI * 2;
+    return diff;
+  }
+
+  function syncHeadingImmediate(prog) {
+    const interp = interpolatePoint(prog);
+    if (!interp) return;
+    if (Math.hypot(interp.tx, interp.ty) > 1e-10) {
+      curAngle = Math.atan2(interp.ty, interp.tx);
+      angleInitialized = true;
+      return;
+    }
+    const n = BASE_X.length;
+    if (n < 2) return;
+    const idx = Math.max(0, Math.min(n - 1, Math.round(prog)));
+    for (let k = idx; k < n - 1; k++) {
+      const dx = BASE_X[k + 1] - BASE_X[k], dy = BASE_Y[k + 1] - BASE_Y[k];
+      if (Math.hypot(dx, dy) > 1e-10) { curAngle = Math.atan2(dy, dx); angleInitialized = true; return; }
+    }
+    for (let k = idx; k >= 1; k--) {
+      const dx = BASE_X[k] - BASE_X[k - 1], dy = BASE_Y[k] - BASE_Y[k - 1];
+      if (Math.hypot(dx, dy) > 1e-10) { curAngle = Math.atan2(dy, dx); angleInitialized = true; return; }
+    }
+  }
+
+  function setFollowCar(enabled) {
+    followCar = !!enabled;
+    $("btnFollowCar").classList.toggle("active", followCar);
+    if (followCar && currentPoints.length > 0) {
+      const interp = interpolatePoint(progress);
+      if (interp) {
+        centerLon = bx2lon(interp.bx);
+        centerLat = by2lat(interp.by);
+        if (zoom < 14.8) zoom = 15.2;
+        renderMap();
+      }
+    }
+  }
+
   function setTrackPoints(pts, trip) {
     currentPoints = pts;
+    currentTripIsLive = !!(trip && trip.status === "active");
     BASE_X.length = 0; BASE_Y.length = 0; SEG_COLORS.length = 0;
     for (let i = 0; i < pts.length; i++) {
       BASE_X.push(lon2bx(pts[i].lon));
       BASE_Y.push(lat2by(pts[i].lat));
       SEG_COLORS.push(speedColor(Number(pts[i].speed_kmh) || 0));
     }
+    rebuildSplineControls();
+    angleInitialized = false;
     $("dtPts").textContent = String(pts.length || (trip && trip.point_count) || 0);
     updateBatterySectionForPoints(pts);
 
     if (pts.length > 0) {
       progress = pts.length - 1; // 默认首次展示全段完整轨迹（点播放从 0 起播）
+      syncHeadingImmediate(progress);
       const totalSec = Math.max(1, ((pts[pts.length - 1].ts_ms || 0) - (pts[0].ts_ms || 0)) / 1000);
       // 1x 基准对应真实行车秒数推进，×30 倍速即 15 分钟车程 30 秒播完
       basePtsPerSec = Math.max(0.08, (pts.length - 1) / totalSec);
@@ -1287,6 +1551,16 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (BASE_X[i] > maxX) maxX = BASE_X[i];
       if (BASE_Y[i] < minY) minY = BASE_Y[i];
       if (BASE_Y[i] > maxY) maxY = BASE_Y[i];
+    }
+    for (let i = 0; i < SEG_C1X.length; i++) {
+      if (SEG_C1X[i] < minX) minX = SEG_C1X[i];
+      if (SEG_C1X[i] > maxX) maxX = SEG_C1X[i];
+      if (SEG_C1Y[i] < minY) minY = SEG_C1Y[i];
+      if (SEG_C1Y[i] > maxY) maxY = SEG_C1Y[i];
+      if (SEG_C2X[i] < minX) minX = SEG_C2X[i];
+      if (SEG_C2X[i] > maxX) maxX = SEG_C2X[i];
+      if (SEG_C2Y[i] < minY) minY = SEG_C2Y[i];
+      if (SEG_C2Y[i] > maxY) maxY = SEG_C2Y[i];
     }
     centerLon = bx2lon((minX + maxX) * 0.5);
     centerLat = by2lat((minY + maxY) * 0.5);
@@ -1375,82 +1649,164 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const sx = (bx) => (bx - cBx) * worldScale + halfW;
     const sy = (by) => (by - cBy) * worldScale + halfH;
 
-    // 1. 全段轨迹深色外描边底衬 + 浅底轨（让路线在浅色道路底图上清晰锐利）
+    // 1. 全段圆弧贝塞尔平滑底轨（深色外描边底衬 + 浅底轨，路口圆角与 180° 掉头与手机 App 完全一致）
+    const interp = interpolatePoint(progress);
     if (currentPoints.length >= 2) {
       ctx.lineCap = "round"; ctx.lineJoin = "round";
       ctx.beginPath();
       ctx.moveTo(sx(BASE_X[0]), sy(BASE_Y[0]));
-      for (let i = 1; i < BASE_X.length; i++) ctx.lineTo(sx(BASE_X[i]), sy(BASE_Y[i]));
+      for (let i = 1; i < BASE_X.length; i++) {
+        const seg = i - 1;
+        ctx.bezierCurveTo(
+          sx(SEG_C1X[seg]), sy(SEG_C1Y[seg]),
+          sx(SEG_C2X[seg]), sy(SEG_C2Y[seg]),
+          sx(BASE_X[i]), sy(BASE_Y[i])
+        );
+      }
       ctx.strokeStyle = mapDark ? "rgba(0,0,0,0.55)" : "rgba(25,40,30,0.30)";
       ctx.lineWidth = 7.5;
       ctx.stroke();
 
-      ctx.strokeStyle = mapDark ? "rgba(255,255,255,0.18)" : "rgba(100,116,139,0.28)";
+      ctx.strokeStyle = mapDark ? "rgba(255,255,255,0.20)" : "rgba(100,116,139,0.26)";
       ctx.lineWidth = 5.0;
       ctx.stroke();
 
-      // 2. 已播放区间按真实车速平滑分段着色
-      const maxI = BASE_X.length - 1;
-      const clamped = Math.max(0, Math.min(maxI, progress));
-      const fullIdx = Math.floor(clamped);
-      const frac = clamped - fullIdx;
-
-      ctx.lineWidth = 5.0;
-      let i = 1;
-      while (i <= fullIdx) {
-        const col = SEG_COLORS[i];
-        ctx.beginPath();
-        ctx.moveTo(sx(BASE_X[i - 1]), sy(BASE_Y[i - 1]));
-        ctx.lineTo(sx(BASE_X[i]), sy(BASE_Y[i]));
-        while (i + 1 <= fullIdx && SEG_COLORS[i + 1] === col) {
-          i++;
-          ctx.lineTo(sx(BASE_X[i]), sy(BASE_Y[i]));
+      // 2. 已播放区间按真实车速平滑分段着色（相邻同色段合并绘制 + De Casteljau 精确尾部微段）
+      if (interp) {
+        ctx.lineWidth = 5.0;
+        let i = 1;
+        while (i <= interp.i0) {
+          const batchColor = SEG_COLORS[i];
+          ctx.beginPath();
+          ctx.moveTo(sx(BASE_X[i - 1]), sy(BASE_Y[i - 1]));
+          while (i <= interp.i0 && SEG_COLORS[i] === batchColor) {
+            const seg = i - 1;
+            ctx.bezierCurveTo(
+              sx(SEG_C1X[seg]), sy(SEG_C1Y[seg]),
+              sx(SEG_C2X[seg]), sy(SEG_C2Y[seg]),
+              sx(BASE_X[i]), sy(BASE_Y[i])
+            );
+            i++;
+          }
+          ctx.strokeStyle = batchColor;
+          ctx.stroke();
         }
-        ctx.strokeStyle = col;
-        ctx.stroke();
-        i++;
-      }
-      if (fullIdx < maxI && frac > 0.001) {
-        const curX = BASE_X[fullIdx] + (BASE_X[fullIdx + 1] - BASE_X[fullIdx]) * frac;
-        const curY = BASE_Y[fullIdx] + (BASE_Y[fullIdx + 1] - BASE_Y[fullIdx]) * frac;
-        ctx.beginPath();
-        ctx.moveTo(sx(BASE_X[fullIdx]), sy(BASE_Y[fullIdx]));
-        ctx.lineTo(sx(curX), sy(curY));
-        ctx.strokeStyle = SEG_COLORS[fullIdx + 1];
-        ctx.stroke();
+        if (interp.t > 0.001 && interp.i0 < BASE_X.length - 1) {
+          ctx.beginPath();
+          ctx.moveTo(sx(BASE_X[interp.i0]), sy(BASE_Y[interp.i0]));
+          ctx.bezierCurveTo(
+            sx(interp.q0x), sy(interp.q0y),
+            sx(interp.r0x), sy(interp.r0y),
+            sx(interp.bx), sy(interp.by)
+          );
+          ctx.strokeStyle = SEG_COLORS[interp.i1];
+          ctx.stroke();
+        }
       }
     }
 
-    // 3. 起点圆标（能量绿白环）与终点圆标（警示红白环）
-    const startPxX = sx(BASE_X[0]), startPxY = sy(BASE_Y[0]);
-    ctx.beginPath(); ctx.arc(startPxX, startPxY, 7.5, 0, Math.PI * 2);
-    ctx.fillStyle = "#00c853"; ctx.fill();
-    ctx.lineWidth = 2.5; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+    // 3. 与手机 App 同款「起」/「终」圆标
+    function drawPin(px, py, label, bg) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(px, py, 11, 0, Math.PI * 2);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.stroke();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = "bold 10px -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, px, py + 0.5);
+      ctx.restore();
+    }
 
-    if (BASE_X.length >= 2) {
+    function fillPillPath(x, y, w, h, r) {
+      const rr = Math.min(r, w * 0.5, h * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.lineTo(x + w - rr, y);
+      ctx.arcTo(x + w, y, x + w, y + rr, rr);
+      ctx.lineTo(x + w, y + h - rr);
+      ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+      ctx.lineTo(x + rr, y + h);
+      ctx.arcTo(x, y + h, x, y + h - rr, rr);
+      ctx.lineTo(x, y + rr);
+      ctx.arcTo(x, y, x + rr, y, rr);
+      ctx.closePath();
+    }
+
+    drawPin(sx(BASE_X[0]), sy(BASE_Y[0]), "起", "#00C853");
+    if (!currentTripIsLive && BASE_X.length >= 2) {
       const last = BASE_X.length - 1;
-      const endPxX = sx(BASE_X[last]), endPxY = sy(BASE_Y[last]);
-      ctx.beginPath(); ctx.arc(endPxX, endPxY, 6.5, 0, Math.PI * 2);
-      ctx.fillStyle = "#ef4444"; ctx.fill();
-      ctx.lineWidth = 2.2; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+      drawPin(sx(BASE_X[last]), sy(BASE_Y[last]), "终", "#FF3B30");
     }
 
-    // 4. 当前回放实时车标（带能量绿光晕）
-    if (playing || (progress > 0 && progress < BASE_X.length - 1)) {
-      const i0 = Math.min(BASE_X.length - 1, Math.floor(progress));
-      const i1 = Math.min(BASE_X.length - 1, i0 + 1);
-      const f = progress - i0;
-      const cx = sx(BASE_X[i0] + (BASE_X[i1] - BASE_X[i0]) * f);
-      const cy = sy(BASE_Y[i0] + (BASE_Y[i1] - BASE_Y[i0]) * f);
-      ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(0,200,83,0.26)"; ctx.fill();
-      ctx.beginPath(); ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
-      ctx.fillStyle = "#ffffff"; ctx.fill();
-      ctx.lineWidth = 3; ctx.strokeStyle = "#00c853"; ctx.stroke();
+    // 4. 与手机 App 同款：平滑转向燕尾导航箭头 + 水平悬浮实时车速胶囊（● XX km/h）
+    const showActiveCar = interp && (currentTripIsLive || playing || progress < BASE_X.length - 1 - 1e-4);
+    if (showActiveCar) {
+      const cx = sx(interp.bx);
+      const cy = sy(interp.by);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(curAngle);
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0, 200, 83, 0.24)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(10, 0);
+      ctx.lineTo(-7, -6);
+      ctx.lineTo(-4, 0);
+      ctx.lineTo(-7, 6);
+      ctx.closePath();
+      ctx.fillStyle = "#00C853";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.stroke();
+      ctx.restore();
+
+      const lastIdx = currentPoints.length - 1;
+      const isTerminalStop = !currentTripIsLive && currentPoints.length >= 2;
+      const s0 = (isTerminalStop && interp.i0 === lastIdx) ? 0 : (Number(currentPoints[interp.i0].speed_kmh) || 0);
+      const s1 = (isTerminalStop && interp.i1 === lastIdx) ? 0 : (Number(currentPoints[interp.i1].speed_kmh) || 0);
+      const curSpd = (isTerminalStop && progress >= lastIdx - 1e-4) ? 0 : Math.max(0, s0 + (s1 - s0) * interp.t);
+      const spdText = Math.round(curSpd) + " km/h";
+      const dotColor = speedColor(curSpd);
+
+      ctx.save();
+      ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif";
+      const padX = 8, dotR = 3.2, gap = 5, pillH = 22;
+      const textW = ctx.measureText(spdText).width;
+      const pillW = Math.ceil(padX * 2 + dotR * 2 + gap + textW);
+      const px = Math.max(8, Math.min(viewW - pillW - 8, cx - pillW * 0.5));
+      const pyAbove = cy - 18 - pillH;
+      const py = pyAbove < 16 ? Math.min(viewH - pillH - 8, cy + 18) : pyAbove;
+
+      fillPillPath(px, py, pillW, pillH, pillH * 0.5);
+      ctx.fillStyle = mapDark ? "rgba(18, 20, 25, 0.90)" : "rgba(24, 28, 34, 0.86)";
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = mapDark ? "rgba(255, 255, 255, 0.24)" : "rgba(255, 255, 255, 0.36)";
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(px + padX + dotR, py + pillH * 0.5, dotR, 0, Math.PI * 2);
+      ctx.fillStyle = dotColor;
+      ctx.fill();
+
+      ctx.fillStyle = "#FFFFFF";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(spdText, px + padX + dotR * 2 + gap, py + pillH * 0.5 + 0.5);
+      ctx.restore();
     }
   }
 
-  // 地图鼠标拖拽与滚轮缩放
+  // 地图鼠标拖拽与滚轮缩放（手动拖拽地图时自动解除镜头跟随，不抢夺用户视角）
   let dragging = false, lastMx = 0, lastMy = 0;
   canvas.addEventListener("pointerdown", function(ev) {
     dragging = true; lastMx = ev.clientX; lastMy = ev.clientY;
@@ -1460,6 +1816,9 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     if (!dragging) return;
     const dx = ev.clientX - lastMx, dy = ev.clientY - lastMy;
     lastMx = ev.clientX; lastMy = ev.clientY;
+    if (followCar && Math.hypot(dx, dy) > 2) {
+      setFollowCar(false);
+    }
     const ws = Math.pow(2, zoom);
     centerLon = bx2lon(lon2bx(centerLon) - dx / ws);
     centerLat = Math.max(-85, Math.min(85, by2lat(lat2by(centerLat) - dy / ws)));
@@ -1486,7 +1845,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   $("btnZoomIn").addEventListener("click", () => { zoom = Math.min(18, zoom + 0.8); renderMap(); });
   $("btnZoomOut").addEventListener("click", () => { zoom = Math.max(3.5, zoom - 0.8); renderMap(); });
-  $("btnFit").addEventListener("click", fitBounds);
+  $("btnFit").addEventListener("click", () => { setFollowCar(false); fitBounds(); });
+  $("btnFollowCar").addEventListener("click", () => { setFollowCar(!followCar); });
 
   function updateMapThemeBtn() {
     $("btnMapTheme").textContent = mapDark ? "🌙" : "☀";
@@ -1573,6 +1933,27 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     lastFrameMs = nowMs;
     const maxI = currentPoints.length - 1;
     progress = Math.min(maxI, progress + dt * basePtsPerSec * speedRate);
+
+    const interp = interpolatePoint(progress);
+    if (interp) {
+      if (Math.hypot(interp.tx, interp.ty) > 1e-10) {
+        const targetAngle = Math.atan2(interp.ty, interp.tx);
+        if (!angleInitialized) {
+          curAngle = targetAngle;
+          angleInitialized = true;
+        } else {
+          curAngle += shortestAngleDiff(curAngle, targetAngle) * Math.min(1, dt * 16);
+        }
+      }
+      if (followCar) {
+        const targetLat = by2lat(interp.by);
+        const targetLon = bx2lon(interp.bx);
+        const lerpFactor = Math.min(1, dt * 6.5);
+        centerLat += (targetLat - centerLat) * lerpFactor;
+        centerLon += (targetLon - centerLon) * lerpFactor;
+      }
+    }
+
     updatePlaybackHud();
     renderMap();
     if (progress >= maxI) {
@@ -1594,6 +1975,11 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     if (currentPoints.length < 2) return;
     if (!playing && progress >= currentPoints.length - 1 - 0.01) {
       progress = 0;
+      syncHeadingImmediate(0);
+      if (followCar) {
+        const interp0 = interpolatePoint(0);
+        if (interp0) { centerLon = bx2lon(interp0.bx); centerLat = by2lat(interp0.by); }
+      }
     }
     playing = !playing;
     if (playing) {
@@ -1609,6 +1995,19 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   $("btnPlay").addEventListener("click", togglePlayback);
   $("dtInlinePlayBtn").addEventListener("click", togglePlayback);
 
+  function applyManualScrub(nextProg) {
+    playing = false;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    progress = nextProg;
+    syncHeadingImmediate(progress);
+    if (followCar) {
+      const interp = interpolatePoint(progress);
+      if (interp) { centerLon = bx2lon(interp.bx); centerLat = by2lat(interp.by); }
+    }
+    updatePlaybackHud();
+    renderMap();
+  }
+
   (function bindSparklineScrub() {
     const sc = $("dtSparkCanvas");
     if (!sc) return;
@@ -1618,11 +2017,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const rect = sc.getBoundingClientRect();
       if (rect.width <= 6) return;
       const frac = Math.max(0, Math.min(1, (clientX - rect.left - 3) / Math.max(1, rect.width - 6)));
-      playing = false;
-      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-      progress = frac * (currentPoints.length - 1);
-      updatePlaybackHud();
-      renderMap();
+      applyManualScrub(frac * (currentPoints.length - 1));
     }
     sc.addEventListener("pointerdown", function(ev) {
       scrubbing = true;
@@ -1639,12 +2034,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   $("scrubRange").addEventListener("input", function(ev) {
     if (currentPoints.length < 2) return;
-    playing = false;
-    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
     const frac = Number(ev.target.value) / 1000;
-    progress = frac * (currentPoints.length - 1);
-    updatePlaybackHud();
-    renderMap();
+    applyManualScrub(frac * (currentPoints.length - 1));
   });
 
   $("speedPills").addEventListener("click", function(ev) {
