@@ -285,7 +285,7 @@
         <span class="step-title">一键上传文件夹 & 配置唯一密码 API_SECRET</span>
       </div>
       <div class="step-p">
-        1. 电脑打开魔搭<b>「快速创建并部署」</b>直达页，填写英文名称（如 <code>lp-tracker</code>），直接上传解压出的整个 <b>lp-tracker-ms</b> 文件夹（平台会自动识别 <code>ms_deploy.json</code> 配好 Docker 模式与 <code>7860</code> 端口）：
+        1. 电脑打开魔搭<b>「快速创建并部署」</b>直达页，填写英文名称（如 <code>lp-tracker</code>），上传解压出的 <b>lp-tracker-ms</b> 文件夹（平台会自动识别 <code>ms_deploy.json</code> 配好 Docker 模式与 <code>7860</code> 端口；若走常规「空间文件 → 上传文件」，请点进文件夹把里面 12 个文件传到根目录，<b>确保创空间根目录直接看到 Dockerfile 与 app.py，不要多套一层子目录</b>）：
       </div>
       <div class="copy-line">
         <code>https://www.modelscope.cn/studios/create?template=quick</code>
@@ -300,11 +300,11 @@
           ② 可见性：<b style="color:#4ade80;">✓ 体验公开、代码仓库不可见</b>（或公开；切勿选完全私有）
         </div>
         <div class="ur-field">
-          ③ 设置 → 密文变量（Secrets）：<b style="color:#4ade80;">API_SECRET</b> = <span style="color:#9aa2af;">自定义12位以上强密码</span>
+          ③ 设置 → 密文变量（Secrets）：<b style="color:#4ade80;">API_SECRET</b> = <span style="color:#9aa2af;">自定义12位以上强密码（勿填明文变量）</span>
         </div>
       </div>
       <div class="step-p">
-        2. 保存 <b>API_SECRET</b> 后，点击设置页右侧的 <b>「上线」或「重启创空间」</b>（首次构建约 1 ~ 2 分钟，程序自动挂载魔搭自带的 <code>/mnt/workspace/leapauto-tracker.db</code> 持久盘 SQLite，<b>无需配置 DATABASE_URL</b>）。
+        2. 保存 <b>API_SECRET</b> 后，点击设置页右侧的 <b>「上线」或「重启创空间」</b>（首次构建约 1 ~ 3 分钟；<i>注：尚未配密码前首次自动启动若暂显「运行错误」属正常保护，配好密码重启即变绿灯「运行中」</i>；程序自动挂载魔搭自带的 <code>/mnt/workspace/leapauto-tracker.db</code> 持久盘 SQLite，<b>无需配置 DATABASE_URL</b>）。
       </div>
       <div class="good-box">
         🔒 <b>为什么体验公开也绝对安全？</b> 选「体验公开、代码不可见」时外人连文件列表都看不到；<code>API_SECRET</code> 保存在平台密文变量中，零跑会话经 Fernet (AES) 强加密落在非 Git 持久盘中，所有接口与 Web 网页看板均带密码门禁 + 连续错 5 次封锁 IP 防爆破，且全套脚本仅执行只读车况查询、不含任何控车指令。
@@ -405,10 +405,10 @@
 
 请严格按以下经实测验证的魔搭官方 OpenAPI v1 流程自动执行（全程仅在系统临时目录中操作，严禁将我的令牌写入项目文件或日志，执行完毕后彻底删除本地临时克隆目录与环境变量）：
 1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, tracker-version.json, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
-2) 调用 POST https://www.modelscope.cn/api/v1/login（JSON: {"AccessToken": "..."}）获取我的魔搭用户名（owner）；再调用 GET https://modelscope.cn/openapi/v1/studios/hardware（Authorization: Bearer &lt;令牌&gt;）获取当前账号可用的免费 CPU 规格名称（如 platform/2v-cpu-8g-mem）；
-3) 调用 POST https://modelscope.cn/openapi/v1/studios 创建创空间：owner=我的用户名，repo_name="lp-tracker"，display_name="LP Tracker"，sdk_type="docker"，visibility="protected"（体验公开、代码仓库不可见），hardware=第2步查到的免费 CPU 规格（严禁选用任何付费机型）；若已存在同名空间则直接复用；
-4) 在临时目录克隆 https://oauth2:&lt;令牌&gt;@www.modelscope.cn/studios/&lt;owner&gt;/lp-tracker.git，将 lp-tracker-ms 的全部部署文件覆盖至仓库根目录，commit 并 git push 到 master 分支；
-5) 调用 POST（若已存在则 PUT）https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker/secrets 写入密文环境变量：{"key": "API_SECRET", "value": "&lt;我的API_SECRET&gt;"}（无需配置 DATABASE_URL，程序会自动挂载 /mnt/workspace/leapauto-tracker.db 持久盘 SQLite）；
+2) 调用 GET https://modelscope.cn/openapi/v1/users/me（Authorization: Bearer &lt;令牌&gt;，取 data.username）获取我的魔搭用户名（owner）；再调用 GET https://modelscope.cn/openapi/v1/studios/hardware?sdk_type=docker（Authorization: Bearer &lt;令牌&gt;）获取当前账号可用的免费 CPU 规格名称（取 resource_type=="free" 的 name，如 platform/2v-cpu-8g-mem 或 platform/2v-cpu-16g-mem，严禁选用任何 paid/ 付费机型）；
+3) 先调用 GET https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker 检查空间是否已存在：若不存在则调用 POST https://modelscope.cn/openapi/v1/studios 创建创空间（owner=我的用户名，repo_name="lp-tracker"，display_name="LP Tracker"，sdk_type="docker"，visibility="protected" 体验公开代码仓库不可见，hardware=第2步查到的免费 CPU 规格）；若已存在同名空间则直接复用，并调用 PATCH https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker/settings（JSON: {"sdk_type": "docker", "visibility": "protected", "hardware": "&lt;第2步查到的免费CPU规格&gt;"}）确保框架纠偏为 docker；
+4) 在临时目录克隆 https://oauth2:&lt;令牌&gt;@www.modelscope.cn/studios/&lt;owner&gt;/lp-tracker.git，将 lp-tracker-ms 的全部部署文件直接覆盖至仓库根目录（确保 Dockerfile 与 app.py 位于根目录），commit 并 git push 到 master 分支；
+5) 调用 POST（若已存在则 PUT）https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker/secrets 写入密文环境变量（严禁写入明文 variables）：{"key": "API_SECRET", "value": "&lt;我的API_SECRET&gt;"}（无需配置 DATABASE_URL，程序会自动挂载 /mnt/workspace/leapauto-tracker.db 持久盘 SQLite）；
 6) 调用 POST https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker/deploy 触发构建上线，轮询 GET https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker 直到 runtime.status 变为 "Running"，读取返回的 host 直连域名（形如 https://xxx-lp-tracker.ms.show）；
 7) 使用浏览器兼容 User-Agent（注意请求 .ms.show 时不要携带 Authorization 请求头）请求 GET &lt;host&gt;/health 确认返回 200 OK 且包含 "leapauto-tracker"，再带 X-Tracker-Secret 头请求 GET &lt;host&gt;/api/status 确认 storage.backend == "sqlite"；
 8) 清理所有本地临时目录后，把最终要填进手机「离谱汽车」App 的 .ms.show 服务地址，以及配置免费 UptimeRobot 5 分钟保活（Monitor Type 必选 Keyword monitoring、URL 末尾加 /health、Keyword 填 leapauto-tracker、条件必选 Start incident when keyword does not exist）的完整参数清单发给我。</pre>
@@ -424,7 +424,7 @@
   <section id="paneFaq" class="tab-pane">
     <div class="faq-item open">
       <button class="faq-q" type="button"><span>🔄 收到 App「采集服务有新版本」提示时，如何 30 秒无损升级？</span><span>⌄</span></button>
-      <div class="faq-a"><b>升级代码绝不会丢失已存的历史行程、充电账单或登录凭据</b>（数据保存在独立的 <code>/mnt/workspace/leapauto-tracker.db</code> 持久盘中）。任选以下一种方式即可秒升：<br/>• <b>方式一（网页同名覆盖）</b>：打开公开仓 <code>https://github.com/stephenwang1011/lpauto-release</code> 下载最新 ZIP，解压将 <code>lp-tracker-ms/</code> 下的全部文件在魔搭创空间「空间文件 → 添加文件 → 上传文件」同名覆盖上传，点一次 <b>「重启创空间」</b> 即可；<br/>• <b>方式二（AI 一键代升级）</b>：切换到上方 <b>「🤖 AI 自动代配」</b> 标签复制提示词发给电脑上的 AI 助手（提示词会自动复用你现有的 <code>lp-tracker</code> 空间覆盖推送最新代码并触发重部署）。升级完成后回 App 点「重新检测」即可消除提醒。</div>
+      <div class="faq-a"><b>升级代码绝不会丢失已存的历史行程、充电账单或登录凭据</b>（数据保存在独立的 <code>/mnt/workspace/leapauto-tracker.db</code> 持久盘中）。任选以下一种方式即可秒升：<br/>• <b>方式一（网页同名覆盖）</b>：打开公开仓 <code>https://github.com/stephenwang1011/lpauto-release</code> 下载最新 ZIP，解压点进 <code>lp-tracker-ms</code> 文件夹，将里面的全部文件在魔搭创空间「空间文件 → 添加文件 → 上传文件」同名覆盖上传至根目录（若进入部署设置确认框架为 <b>Docker</b> 后确认部署，或在设置页点一次 <b>「重启创空间」</b> 即可）；<br/>• <b>方式二（AI 一键代升级）</b>：切换到上方 <b>「🤖 AI 自动代配」</b> 标签复制提示词发给电脑上的 AI 助手（提示词会自动复用你现有的 <code>lp-tracker</code> 空间覆盖推送最新代码并触发重部署）。升级完成后回 App 点「重新检测」即可消除提醒。</div>
     </div>
     <div class="faq-item">
       <button class="faq-q" type="button"><span>1. UptimeRobot 刚建好就变红灯 Down，提示 Keyword exists？</span><span>⌄</span></button>
@@ -447,8 +447,8 @@
       <div class="faq-a">说明创空间此前空闲休眠了，当前请求正在触发容器冷启动唤醒。等待约 <b>20 ~ 35 秒</b>后再点一次「保存测试」即可连通；连通后务必按 STEP 4 配好 UptimeRobot 每 5 分钟保活。</div>
     </div>
     <div class="faq-item">
-      <button class="faq-q" type="button"><span>6. App 提示“管理密码 (API_SECRET) 不正确”？</span><span>⌄</span></button>
-      <div class="faq-a">请确认 App 中填的管理密码与魔搭「设置 → 密文变量」中的 <code>API_SECRET</code> 完全一致（注意首尾不要多空格），且在魔搭添加或修改完环境变量后务必点一次 <b>「重启创空间」</b> 才会生效。</div>
+      <button class="faq-q" type="button"><span>6. App 提示“管理密码 (API_SECRET) 不正确”或创空间刚建好报“运行错误”？</span><span>⌄</span></button>
+      <div class="faq-a">创空间刚上传完代码但还未配置密码前，首次自动启动显示「运行错误」属正常安全保护。请在魔搭「设置 → 密文变量（Secrets）」添加或核对 <code>API_SECRET</code>（<b>切勿填进公开可读的明文变量 Variables</b>，注意首尾不要多空格），保存后点一次 <b>「重启创空间」</b> 即会变成绿灯「运行中」。</div>
     </div>
     <div class="faq-item">
       <button class="faq-q" type="button"><span>7. 魔搭重启或更新代码后，已采集的历史轨迹会丢吗？</span><span>⌄</span></button>
@@ -456,7 +456,7 @@
     </div>
     <div class="faq-item">
       <button class="faq-q" type="button"><span>8. 确认部署页报“部署入口文件 缺失：识别到当前配置的启动文件与选择的框架不匹配”？</span><span>⌄</span></button>
-      <div class="faq-a">说明在「下一步：部署设置」中保留了默认的 <code>Gradio</code> 或 <code>Static</code> 框架（或使用了含旧版 <code>entry_file: app.py</code> 的 <code>README.md</code>）。请点击返回上一步「部署设置」，将<b>应用部署框架</b>手动切换为 <b>Docker</b>（若 Docker 置灰不可选，请先在魔搭个人中心完成免费阿里云实名认证绑定）；若已选 Docker 仍提示，编辑删除 <code>README.md</code> 顶部 <code>deployspec</code> / <code>entry_file: app.py</code> 两行或重新下载最新部署包即可。</div>
+      <div class="faq-a">通常由以下三点之一引起：<br/>① 在「下一步：部署设置」中保留了默认的 <code>Gradio</code> 或 <code>Static</code> 框架 —— 请点返回上一步将<b>应用部署框架</b>手动切换为 <b>Docker</b>（若 Docker 置灰不可选，请先在魔搭个人中心完成免费阿里云实名认证绑定）；<br/>② 手动上传文件时把外层文件夹套了进去，导致变成 <code>lp-tracker-ms/Dockerfile</code> —— 请确保创空间根目录直接能看到 <code>Dockerfile</code> 与 <code>app.py</code>；<br/>③ 使用了旧版带 <code>entry_file: app.py</code> 的 <code>README.md</code> —— 删除 <code>README.md</code> 顶部 <code>deployspec</code> / <code>entry_file: app.py</code> 两行或重新下载最新部署包即可。</div>
     </div>
   </section>
 </main>

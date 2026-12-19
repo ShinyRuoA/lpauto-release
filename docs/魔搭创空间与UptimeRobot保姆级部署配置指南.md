@@ -37,7 +37,7 @@
 1. **代码仓库可隐藏**：创建创空间时可见性可选择 **「体验公开、代码仓库不可见（`protected`）」**——外人连你的空间代码文件列表都看不到；
 2. **密钥与数据库完全不在代码树中**：你的管理密码 `API_SECRET` 保存在魔搭平台的**密文环境变量（Secrets）**中；SQLite 数据库文件保存在运行时独立挂载卷 `/mnt/workspace` 中，外人无法下载或查看；
 3. **零跑凭据强加密落盘**：同步进云端的零跑登录令牌使用由 `API_SECRET` 派生的 **Fernet（AES-128-CBC + HMAC-SHA256）** 强加密后才写入数据库，库内绝无明文 Token 或手机号；
-4. **全接口恒定时间鉴权 + 防爆破锁定**：公开免密的 `/health` 接口仅返回固定字符串 `{"status":"ok","service":"leapauto-tracker"}`（不含任何车辆、账号或位置信息）；所有 `/api/*` 业务接口与网页控制台均强制校验 `X-Tracker-Secret` 并带有**连续输错 5 次自动封锁 IP** 的防爆破机制；且整套采集代码**仅调用官方只读车况查询接口，绝不包含任何远程控车或发短信指令**。
+4. **全接口恒定时间鉴权 + 防爆破锁定**：公开免密的 `/health` 接口仅返回固定状态 JSON `{"status":"ok","service":"leapauto-tracker","version":"6.0.0"}`（不含任何车辆、账号或位置信息）；所有 `/api/*` 业务接口与网页工作台均强制校验 `X-Tracker-Secret` 并带有**连续输错 5 次自动封锁 IP** 的防爆破机制；且整套采集代码**仅调用官方只读车况查询接口，绝不包含任何远程控车或发短信指令**。
 
 ---
 
@@ -91,8 +91,8 @@
    - **中文名称 / 显示名称**：随便填，例如 `LP Tracker`；
    - **许可证（License）**：保持默认 `Apache License 2.0`；
    - **可见性 / 是否公开（重要！）**：推荐选择 **「体验公开、代码仓库不可见」**（若界面只有公开/非公开二选一，请选择 **「公开」**；**切勿选「完全私有 / 仅自己可见」**，否则手机 App 和 UptimeRobot 会被魔搭平台登录墙拦截）。
-3. 在「上传项目文件」区域，直接把第 1 步解压出来的整个 **`lp-tracker-ms` 文件夹**上传上去（系统会自动读取里面的 `ms_deploy.json` 和 `Dockerfile`，自动配好 `Docker` 模式、免费 CPU 算力与 `7860` 端口）。
-4. 点击确认创建。
+3. 在「上传项目文件」区域，上传第 1 步解压出来的 **`lp-tracker-ms` 文件夹**（系统会自动识别里面的 `ms_deploy.json` 和 `Dockerfile`，自动配好 `Docker` 模式、免费 CPU 算力与 `7860` 端口；确保预览文件列表中 `Dockerfile` 与 `app.py` 直接位于顶层根目录）。
+4. 点击确认创建。*(注：刚创建尚未配第 4 步 `API_SECRET` 前，若首次自动运行暂显「运行错误」是正常安全保护，配好下一步密码重启即变绿灯「运行中」。)*
 
 ### 方式 B：手动创建创空间再网页上传文件（魔搭 2026 新版三步部署向导）
 
@@ -114,15 +114,15 @@
 代码传好后，只需要配 **1 个密码变量** 就能启动：
 
 1. 在你的创空间页面顶部，点击 **「设置」** 标签页。
-2. 向下滚动找到 **「环境变量管理 / 密文变量（Secrets）」** 区域：
-   - 如果页面区分「**密文变量（Secrets）**」和「明文变量（Variables）」，请务必在 **「密文变量（Secrets）」** 中点击新建（添加保存后别人包括你自己都无法再查看明文，最安全）：
+2. 向下滚动找到 **「密文变量 / 密文管理（Secrets）」** 区域：
+   - ⚠️ **安全铁律**：魔搭创空间分「**密文变量（Secrets）**」和「明文变量（Variables）」两栏（公开/半公开创空间的「明文变量」对其他登录用户可见！），请**务必在「密文变量（Secrets）」中点击新建**（保存后任何人包括你自己都无法再读回明文，绝对不可填进明文变量）：
    - **变量名称（Key / Name）**：准确填写（全大写）：
      ```text
      API_SECRET
      ```
    - **变量值（Value）**：自己设一个 **至少 8 位（强烈推荐 12 ~ 20 位字母+数字组合）** 的专属管理密码，例如 `MyLeap2026Safe88`（**请牢记这个密码**，一会儿手机 App 里要填一模一样的！）。
    - *(提示：**不需要**配置 `DATABASE_URL`！服务端不填 `DATABASE_URL` 时会自动挂载 `/mnt/workspace/leapauto-tracker.db` 持久盘。)*
-3. 保存环境变量后，在「设置」页右侧（或顶部）找到「创空间管理」，点击 **「上线」**（如果之前已经自动触发过部署，请务必点一次 **「重启创空间」** 让刚才填的 `API_SECRET` 生效！）。
+3. 保存密文变量后，在「设置」页右侧（或顶部）找到「创空间管理」，点击 **「上线」**（如果之前已经自动触发过部署，请务必点一次 **「重启创空间」** 让刚才填的 `API_SECRET` 生效！）。
 4. **怎么看启动成功了没有？**
    - 点击页面上的 **「查看日志」**：
      - **构建日志（Build）**：首次构建 Docker 镜像需要下载依赖，大约耗时 **3 ~ 6 分钟**（以后重启只需十几秒），看到绿色 `run step successfully!` 代表镜像打包完成；
@@ -140,7 +140,7 @@
 > ⚠️ **新手头号易错点**：浏览器地址栏里的 `https://www.modelscope.cn/studios/你的用户名/lp-tracker` 是**魔搭社区的外层网页壳地址**，**不是**你的容器接口直连地址！不能拿 `modelscope.cn/studios/...` 去填 App 或 UptimeRobot！
 
 **正确获取 `.ms.show` 直连域名的方法（只需 5 秒）**：
-1. 确保创空间已处于 **「运行中」**，切换到创空间的 **「空间内容 / 展示」** 标签页（能看到「离谱汽车 · 私有云端轨迹服务」管理面板页面）。
+1. 确保创空间已处于 **「运行中」**，切换到创空间的 **「空间内容 / 展示」** 标签页（能看到「离谱汽车 · 行程轨迹工作台」密码锁屏页面）。
 2. 在展示框的**右上角**，点击 **「独立窗口打开 / 新标签页打开」** 小图标（一个方框带右上角箭头 `↗`）。
 3. 浏览器会弹出一个新标签页，看新标签页的地址栏，网址长这样：
    ```text
@@ -194,7 +194,7 @@
    - 新版界面右边下拉框**默认选中的是**：`Start incident when keyword exists`（意思是“当页面出现 `leapauto-tracker` 时触发故障报警”——如果不改，你的服务正常运行时反而会被当成故障发红灯报警！）。
    - **正确操作**：点击右边这个下拉框，把它改成另一个选项：  
      👉 **`Start incident when keyword does not exist`**  
-     *(中文翻译为：“当关键字不存在时启动事件/告警”。含义：正常返回 `{"status":"ok","service":"leapauto-tracker"}` 时保持绿灯在线 `Up`，只有找不到该词时才判定为掉线！)*
+     *(中文翻译为：“当关键字不存在时启动事件/告警”。含义：正常返回 `{"status":"ok","service":"leapauto-tracker","version":"6.0.0"}` 时保持绿灯在线 `Up`，只有找不到该词时才判定为掉线！)*
 3. 下面的 **`Case-sensitive check`**（区分大小写）开关：保持默认关闭即可。
 
 #### ④ 设置通知（`Notifications and alerts`）
@@ -258,11 +258,11 @@
 3. 期望创空间英文名称：lp-tracker
 
 请严格按以下经实测验证的魔搭官方 OpenAPI v1 流程自动执行（全程仅在系统临时目录中操作，严禁将我的令牌写入项目文件或日志，执行完毕后彻底删除本地临时克隆目录与环境变量）：
-1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
-2) 调用 POST https://www.modelscope.cn/api/v1/login（JSON: {"AccessToken": "..."}）获取我的魔搭用户名（owner）；再调用 GET https://modelscope.cn/openapi/v1/studios/hardware（Authorization: Bearer <令牌>）获取当前账号可用的免费 CPU 规格名称（如 platform/2v-cpu-8g-mem）；
-3) 调用 POST https://modelscope.cn/openapi/v1/studios 创建创空间：owner=我的用户名，repo_name="lp-tracker"，display_name="LP Tracker"，sdk_type="docker"，visibility="protected"（体验公开、代码仓库不可见），hardware=第2步查到的免费 CPU 规格（严禁选用任何付费机型）；若已存在同名空间则直接复用；
-4) 在临时目录克隆 https://oauth2:<令牌>@www.modelscope.cn/studios/<owner>/lp-tracker.git，将 lp-tracker-ms 的全部部署文件覆盖至仓库根目录，commit 并 git push 到 master 分支；
-5) 调用 POST（若已存在则 PUT）https://modelscope.cn/openapi/v1/studios/<owner>/lp-tracker/secrets 写入密文环境变量：{"key": "API_SECRET", "value": "<我的API_SECRET>"}（无需配置 DATABASE_URL，程序会自动挂载 /mnt/workspace/leapauto-tracker.db 持久盘 SQLite）；
+1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, tracker-version.json, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
+2) 调用 GET https://modelscope.cn/openapi/v1/users/me（Authorization: Bearer <令牌>，取 data.username）获取我的魔搭用户名（owner）；再调用 GET https://modelscope.cn/openapi/v1/studios/hardware?sdk_type=docker（Authorization: Bearer <令牌>）获取当前账号可用的免费 CPU 规格名称（取 resource_type=="free" 的 name，如 platform/2v-cpu-8g-mem 或 platform/2v-cpu-16g-mem，严禁选用任何 paid/ 付费机型）；
+3) 先调用 GET https://modelscope.cn/openapi/v1/studios/<owner>/lp-tracker 检查空间是否已存在：若不存在则调用 POST https://modelscope.cn/openapi/v1/studios 创建创空间（owner=我的用户名，repo_name="lp-tracker"，display_name="LP Tracker"，sdk_type="docker"，visibility="protected" 体验公开代码仓库不可见，hardware=第2步查到的免费 CPU 规格）；若已存在同名空间则直接复用，并调用 PATCH https://modelscope.cn/openapi/v1/studios/<owner>/lp-tracker/settings（JSON: {"sdk_type": "docker", "visibility": "protected", "hardware": "<第2步查到的免费CPU规格>"}）确保框架纠偏为 docker；
+4) 在临时目录克隆 https://oauth2:<令牌>@www.modelscope.cn/studios/<owner>/lp-tracker.git，将 lp-tracker-ms 的全部部署文件直接覆盖至仓库根目录（确保 Dockerfile 与 app.py 位于根目录），commit 并 git push 到 master 分支；
+5) 调用 POST（若已存在则 PUT）https://modelscope.cn/openapi/v1/studios/<owner>/lp-tracker/secrets 写入密文环境变量（严禁写入明文 variables）：{"key": "API_SECRET", "value": "<我的API_SECRET>"}（无需配置 DATABASE_URL，程序会自动挂载 /mnt/workspace/leapauto-tracker.db 持久盘 SQLite）；
 6) 调用 POST https://modelscope.cn/openapi/v1/studios/<owner>/lp-tracker/deploy 触发构建上线，轮询 GET https://modelscope.cn/openapi/v1/studios/<owner>/lp-tracker 直到 runtime.status 变为 "Running"，读取返回的 host 直连域名（形如 https://xxx-lp-tracker.ms.show）；
 7) 使用浏览器兼容 User-Agent（注意请求 .ms.show 时不要携带 Authorization 请求头）请求 GET <host>/health 确认返回 200 OK 且包含 "leapauto-tracker"，再带 X-Tracker-Secret 头请求 GET <host>/api/status 确认 storage.backend == "sqlite"；
 8) 清理所有本地临时目录后，把最终要填进手机「离谱汽车」App 的 .ms.show 服务地址，以及配置免费 UptimeRobot 5 分钟保活（Monitor Type 必选 Keyword monitoring、URL 末尾加 /health、Keyword 填 leapauto-tracker、条件必选 Start incident when keyword does not exist）的完整参数清单发给我。
@@ -281,6 +281,7 @@
 | **3** | App 保存时提示 **“不能直接使用魔搭网页地址 (modelscope.cn/studios/...)”** | 复制了魔搭社区外层网页链接，而不是容器运行域名 | 打开创空间展示页右上角 **`↗` 独立窗口**，复制形如 **`https://xxx.ms.show`** 的域名填入 App |
 | **4** | App 点保存测试提示 **“魔搭网关要求登录 (Please login first)”** | 创建创空间时可见性选成了“完全私有 / 仅自己可见” | 在魔搭创空间「设置」里将可见性改为 **「体验公开、代码仓库不可见」** 或 **「公开」** |
 | **5** | App 点保存测试报 **`HTTP 502 / 503 / 504`** 或“返回了网页而非 JSON” | 创空间此前休眠了，当前请求正在触发冷启动唤醒容器 | 等待 **20 ~ 40 秒**后再点一次「保存测试」即可连通；随后务必配好第 6 步的 UptimeRobot 5 分钟保活防止再次休眠 |
-| **6** | App 提示 **“管理密码 (API_SECRET) 不正确”** | App 填的密码与魔搭「设置 → 环境变量」不一致，或魔搭加完环境变量后忘了点重启 | 核对密码（注意首尾别多打空格），并在魔搭创空间设置页点一次 **「重启创空间」** |
+| **6** | App 提示 **“管理密码 (API_SECRET) 不正确”** 或创空间首次启动报 **`运行错误 (API_SECRET 未设置)`** | 尚未在魔搭「设置 → 密文变量（Secrets）」添加 `API_SECRET`、密码不一致、或加完后忘了点重启 | 在魔搭「设置 → 密文变量（Secrets）」核对 `API_SECRET`（勿填明文变量，注意首尾别多空格），保存后点一次 **「重启创空间」** 即可变绿灯「运行中」 |
 | **7** | 魔搭重启或更新代码后，之前录的轨迹会丢吗？ | `/mnt/workspace/leapauto-tracker.db` 挂载在独立持久盘上 | **不会丢！** 日常重启、休眠唤醒、更新代码数据均完好保留；但切记**不要删除创空间或修改创空间英文名**（删空间或改名会清空持久卷） |
-| **8** | 确认部署页报 **「部署入口文件 缺失：识别到当前配置的启动文件与选择的框架不匹配」** | 「下一步：部署设置」未将默认框架（`Gradio` / `Static`）切换为 **`Docker`**，或旧版 `README.md` 头部带有 `entry_file: app.py` | 返回上一步「部署设置」将应用部署框架改为 **`Docker`**（若置灰请先完成免费阿里云实名绑定）；若已选 `Docker` 仍提示，删除 `README.md` 顶部 `deployspec` / `entry_file: app.py` 两行或覆盖最新部署包即可 |
+| **8** | 确认部署页报 **「部署入口文件 缺失：识别到当前配置的启动文件与选择的框架不匹配」** | ①「下一步：部署设置」未将默认框架（`Gradio` / `Static`）切换为 **`Docker`**；② 上传文件时多套了一层 `lp-tracker-ms` 子目录导致根目录无 `Dockerfile`；③ 使用了含旧版 `entry_file: app.py` 的 `README.md` | 返回「部署设置」将应用部署框架改为 **`Docker`**（若置灰请先完成免费阿里云实名绑定），确认创空间根目录直接有 `Dockerfile` 与 `app.py`，并使用最新部署包（或删掉旧 `README.md` 顶部的 `deployspec` / `entry_file: app.py` 两行） |
+| **9** | App 提示 **「发现新版采集服务，可升级至 vX.X.X」** | 公开仓发布了新版采集端或网页工作台功能 | 从 `lpauto-release` 下载最新 ZIP，将 `lp-tracker-ms` 内的全部文件同名覆盖上传至创空间根目录（确认框架为 `Docker` 后部署或点「重启创空间」），或直接用第 9 节 AI 提示词一键无损覆盖升级（持久盘历史数据 100% 保留） |

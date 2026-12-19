@@ -1,4 +1,4 @@
-"""魔搭创空间 ModelScope Studios (Docker + FastAPI + Gradio) 一键部署主入口。
+"""魔搭创空间 ModelScope Studios (Docker + FastAPI) 一键部署主入口。
 
 架构与安全设计：
 1. 固定监听 0.0.0.0:7860（遵循魔搭 Docker 创空间规范，避开平台占用的 8080 端口）；
@@ -298,7 +298,7 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
 def create_runtime() -> Tuple[FastAPI, BackgroundTrackPoller]:
     api_secret = os.getenv("API_SECRET", "").strip()
     if len(api_secret) < 8:
-        raise RuntimeError("环境变量 API_SECRET 未设置或长度不足 8 位，请在魔搭创空间「设置 → 环境变量」中配置并重启创空间")
+        raise RuntimeError("环境变量 API_SECRET 未设置或长度不足 8 位，请在魔搭创空间「设置 → 密文变量（Secrets）」中配置并重启创空间")
 
     database_url, is_fallback = resolve_database_url(os.getenv("DATABASE_URL", ""))
     if is_fallback:

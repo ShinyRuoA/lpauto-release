@@ -32,8 +32,8 @@ license: Apache License 2.0
 2. 填写基础信息：
    - **创空间英文名**：如 `lp-tracker`
    - **可见性**：推荐选 **体验公开、代码仓库不可见（`protected`）** 或 **公开**（这样别人看不到你的仓库文件列表，同时能获得免登录墙的 `.ms.show` 域名供 App 和 UptimeRobot 使用；所有业务接口均由您的 `API_SECRET` 强加密保护）
-3. 将本地解压后的整个 **`lp-tracker-ms`** 文件夹直接上传并确认创建；
-4. 进入创空间 **「设置 → 密文变量（Secrets）」**，新增 **1 个必填环境变量**：
+3. 将本地解压后的 **`lp-tracker-ms`** 文件夹上传并确认创建（注：尚未配密码前首次自动启动若暂显「运行错误」属正常保护，配好下一步密码重启即变绿灯）；
+4. 进入创空间 **「设置 → 密文变量（Secrets）」**（⚠️ 务必填在**密文变量 Secrets**，切勿填进公开可读的明文变量 Variables），新增 **1 个必填项**：
    | 变量名 | 示例值 | 说明 |
    | --- | --- | --- |
    | `API_SECRET` | 自定义 16 位以上强密码（字母+数字） | **唯一必填项**！用于加密零跑会话与 App 接口鉴权 |
@@ -41,9 +41,9 @@ license: Apache License 2.0
 
 ### 方式 B：手动新建创空间上传（适配魔搭 2026 新版三步部署向导）/ Git 推送
 1. 打开 [创建创空间](https://www.modelscope.cn/studios/create)，填写英文名（如 `lp-tracker`），可见性选 **体验公开、代码仓库不可见** 或 **公开**；
-2. 在「空间文件 → 添加文件 → 上传文件」中，将 `lp-tracker-ms/` 目录下的全部 12 个部署文件（`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`tracker-version.json`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py`）上传至创空间根目录（不要多套一层子文件夹）；
+2. 在「空间文件 → 添加文件 → 上传文件」中，点进 `lp-tracker-ms` 文件夹内部，将里面的全部 12 个部署文件（`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`tracker-version.json`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py`）选中上传至**创空间根目录**（⚠️ 确保创空间根目录直接能看到 `Dockerfile` 与 `app.py`，不要把外层 `lp-tracker-ms` 文件夹套进去！）；
 3. **关键避坑**：点击 **「下一步：部署设置」** 时，务必将 **「应用部署框架 / SDK 类型」** 从默认的 `Gradio` / `Static` 手动切换为 **`Docker`**（云资源选免费 **`CPU` 基础档**；切勿选 `Gradio` 或 `Static`，否则确认页会报 *“部署入口文件缺失：识别到当前配置的启动文件与选择的框架不匹配”*）；
-4. 在「密文管理 / 设置 → 密文变量」中添加 `API_SECRET`，点击 **确认并部署 / 重启创空间**。
+4. 在「密文管理 / 设置 → 密文变量（Secrets）」中添加 `API_SECRET`（勿填明文变量），点击 **确认并部署 / 重启创空间**。
 
 ---
 
