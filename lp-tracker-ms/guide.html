@@ -260,7 +260,7 @@
         <span class="step-title">下载 lp-tracker-ms 部署包 & 魔搭实名</span>
       </div>
       <div class="step-p">
-        1. 电脑浏览器打开下方官方发布仓，点击右上角绿色按钮 <b>&lt;&gt; Code → Download ZIP</b> 下载解压，打开里面的 <b>lp-tracker-ms</b> 文件夹（<code>ms</code> 即魔搭 <code>ModelScope</code> 的简称，确认含以下 11 个部署文件）：
+        1. 电脑浏览器打开下方官方发布仓，点击右上角绿色按钮 <b>&lt;&gt; Code → Download ZIP</b> 下载解压，打开里面的 <b>lp-tracker-ms</b> 文件夹（<code>ms</code> 即魔搭 <code>ModelScope</code> 的简称，确认含以下 12 个部署文件）：
       </div>
       <div class="copy-line">
         <code>https://github.com/stephenwang1011/lpauto-release</code>
@@ -268,7 +268,7 @@
       </div>
       <div class="file-chips">
         <span class="f-chip">Dockerfile</span><span class="f-chip">ms_deploy.json</span><span class="f-chip">README.md</span>
-        <span class="f-chip">requirements.txt</span><span class="f-chip">app.py</span><span class="f-chip">web_ui.py</span><span class="f-chip">guide.html</span>
+        <span class="f-chip">requirements.txt</span><span class="f-chip">tracker-version.json</span><span class="f-chip">app.py</span><span class="f-chip">web_ui.py</span><span class="f-chip">guide.html</span>
         <span class="f-chip">db.py</span><span class="f-chip">leap_client.py</span><span class="f-chip">poller.py</span><span class="f-chip">service.py</span>
       </div>
       <div class="step-p">
@@ -292,12 +292,15 @@
         <button class="copy-tag" type="button" onclick="copyTxt('https://www.modelscope.cn/studios/create?template=quick')">复制网址</button>
       </div>
       <div class="ui-mockup">
-        <div class="ui-mock-cap"><span>魔搭后台两处必核对项</span><span>免配外部数据库</span></div>
+        <div class="ui-mock-cap"><span>魔搭后台三处必核对项</span><span>免配外部数据库</span></div>
         <div class="ur-field" style="border-color:#00c853;">
-          ① 可见性：<b style="color:#4ade80;">✓ 体验公开、代码仓库不可见</b>（或公开；切勿选完全私有）
+          ① 部署框架（若走手动传文件 → 下一步部署设置）：<b style="color:#4ade80;">✓ 必选 Docker</b>（切勿选默认 Gradio / Static）
+        </div>
+        <div class="ur-field" style="border-color:#00c853;">
+          ② 可见性：<b style="color:#4ade80;">✓ 体验公开、代码仓库不可见</b>（或公开；切勿选完全私有）
         </div>
         <div class="ur-field">
-          ② 设置 → 密文变量（Secrets）：<b style="color:#4ade80;">API_SECRET</b> = <span style="color:#9aa2af;">自定义12位以上强密码</span>
+          ③ 设置 → 密文变量（Secrets）：<b style="color:#4ade80;">API_SECRET</b> = <span style="color:#9aa2af;">自定义12位以上强密码</span>
         </div>
       </div>
       <div class="step-p">
@@ -451,6 +454,10 @@
       <button class="faq-q" type="button"><span>7. 魔搭重启或更新代码后，已采集的历史轨迹会丢吗？</span><span>⌄</span></button>
       <div class="faq-a"><b>不会丢！</b> 数据库默认落在魔搭独立持久化挂载卷 <code>/mnt/workspace/leapauto-tracker.db</code> 中，日常重启、休眠唤醒、升级代码数据均完好保留（而且你手机 App 本地也持久保存了 1000 趟账单与 2000 笔充电记录）。唯一注意：<b>不要主动删除创空间或修改创空间英文名</b>，删空间或改名会清空持久卷。</div>
     </div>
+    <div class="faq-item">
+      <button class="faq-q" type="button"><span>8. 确认部署页报“部署入口文件 缺失：识别到当前配置的启动文件与选择的框架不匹配”？</span><span>⌄</span></button>
+      <div class="faq-a">说明在「下一步：部署设置」中保留了默认的 <code>Gradio</code> 或 <code>Static</code> 框架（或使用了含旧版 <code>entry_file: app.py</code> 的 <code>README.md</code>）。请点击返回上一步「部署设置」，将<b>应用部署框架</b>手动切换为 <b>Docker</b>（若 Docker 置灰不可选，请先在魔搭个人中心完成免费阿里云实名认证绑定）；若已选 Docker 仍提示，编辑删除 <code>README.md</code> 顶部 <code>deployspec</code> / <code>entry_file: app.py</code> 两行或重新下载最新部署包即可。</div>
+    </div>
   </section>
 </main>
 
@@ -523,8 +530,8 @@
   window.copyPcCheatSheet = function() {
     const pack = [
       "【离谱汽车 · 魔搭国内极速轨迹 5 分钟 0 元部署速查包】",
-      "1. 下载部署包：https://github.com/stephenwang1011/lpauto-release （点右上角 Code -> Download ZIP 解压，取 lp-tracker-ms 文件夹共11个文件）",
-      "2. 魔搭一键创建：https://www.modelscope.cn/studios/create?template=quick （先在个人中心绑阿里云免费实名；选免费CPU + 体验公开代码不可见，上传 lp-tracker-ms 文件夹；在「设置 -> 密文变量」新增 API_SECRET=自定义12位以上密码，重启上线；点展示框右上角 ↗ 独立窗口拿 https://xxx.ms.show 直连域名）",
+      "1. 下载部署包：https://github.com/stephenwang1011/lpauto-release （点右上角 Code -> Download ZIP 解压，取 lp-tracker-ms 文件夹共12个文件）",
+      "2. 魔搭一键创建：https://www.modelscope.cn/studios/create?template=quick （先在个人中心绑阿里云免费实名；选免费CPU + 体验公开代码不可见，上传 lp-tracker-ms 文件夹；若走手动传文件在「部署设置」框架必改选 Docker；在「设置 -> 密文变量」新增 API_SECRET=自定义12位以上密码，重启上线；点展示框右上角 ↗ 独立窗口拿 https://xxx.ms.show 直连域名）",
       "3. UptimeRobot保活：https://uptimerobot.com （Monitoring -> +New，顶部类型框必改选第2项 Keyword monitoring，URL 填 https://你的域名.ms.show/health ，关键词填 leapauto-tracker ，右侧条件框必改选 Start incident when keyword does not exist ，间隔 5m 保存变绿灯 Up）",
       "4. 回到手机 App「设置 -> 动态轨迹服务配置」，填 .ms.show 地址和 API_SECRET 两项 -> 保存测试 -> 同步凭据即可！"
     ].join("\n");

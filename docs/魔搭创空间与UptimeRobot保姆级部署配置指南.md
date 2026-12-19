@@ -46,14 +46,15 @@
 1. 用电脑浏览器打开「离谱汽车」官方公开发布仓首页：  
    **`https://github.com/stephenwang1011/lpauto-release`**
 2. 点击页面右上角绿色按钮 **`<> Code`** → 在下拉菜单点击 **`Download ZIP`**，将压缩包下载到电脑并解压。
-3. 打开解压后的文件夹，找到 **`lp-tracker-ms`** 目录。点进去确认包含以下 **11 个部署文件**（等会儿上传时全部要用到，特别是 `Dockerfile`、`ms_deploy.json` 和 `web_ui.py` 千万别漏）：
+3. 打开解压后的文件夹，找到 **`lp-tracker-ms`** 目录。点进去确认包含以下 **12 个部署文件**（等会儿上传时全部要用到，特别是 `Dockerfile`、`ms_deploy.json` 和 `web_ui.py` 千万别漏）：
 
 | 文件名 | 作用说明 |
 | --- | --- |
 | `Dockerfile` | **必传**：魔搭 Docker 容器构建脚本（已内置阿里云北京官方基础镜像与阿里云 PyPI 加速源） |
 | `ms_deploy.json` | **必传**：魔搭「快速创建并部署」一键识别配置文件（自动锁定 Docker 模式、免费 CPU 与 `7860` 端口） |
-| `README.md` | **必传**：魔搭创空间卡片元数据头（含 `entry_file: app.py` 声明）与说明文档 |
+| `README.md` | **必传**：魔搭创空间卡片元数据头（Docker 规范：不声明 `entry_file: app.py`，由 `Dockerfile` 接管入口）与说明文档 |
 | `requirements.txt` | **必传**：轻量 Python 运行依赖清单（约 20 秒极速完成构建） |
+| `tracker-version.json` | **必传**：采集服务端版本号与更新摘要清单 |
 | `app.py` | **必传**：FastAPI 接口 + `/mnt/workspace` 持久盘自动挂载主入口 |
 | `web_ui.py` | **必传**：内置 Web 智能座舱行程地图、动态回放与充电账单可视化工作台（带首屏密码锁） |
 | `db.py` | **必传**：SQLite WAL 持久化加密存储层 |
@@ -93,18 +94,18 @@
 3. 在「上传项目文件」区域，直接把第 1 步解压出来的整个 **`lp-tracker-ms` 文件夹**上传上去（系统会自动读取里面的 `ms_deploy.json` 和 `Dockerfile`，自动配好 `Docker` 模式、免费 CPU 算力与 `7860` 端口）。
 4. 点击确认创建。
 
-### 方式 B：手动创建空 Docker 创空间再网页上传文件
+### 方式 B：手动创建创空间再网页上传文件（魔搭 2026 新版三步部署向导）
 
 如果你打开的是常规「自定义创建」页面（`https://www.modelscope.cn/studios/create`）：
-1. 按以下选项填写：
+1. 创建创空间基础信息：
    - **创空间英文名称**：如 `lp-tracker`
-   - **接入 SDK**：务必选择 **`Docker`**（千万别选 Gradio！）
-   - **关联云资源**：选择免费的 **`CPU` 档（2vCPU · 8GB/16GB 免费资源）**
    - **可见性**：选择 **「体验公开、代码仓库不可见」** 或 **「公开」**
-2. 点击 **「创建创空间」**。
-3. 创建完成后进入该创空间，点击顶部 **「空间文件」** 标签页 → 点击右上角 **「添加文件 → 上传文件」**。
-4. 打开电脑上的 `lp-tracker-ms` 文件夹，把里面的 **`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py` 共 11 个文件**全部选中拖入上传框（注意：确保 `Dockerfile` 和 `app.py` 直接位于创空间根目录，不要多套一层子文件夹！）。
-5. 点击底部的 **「提交 / Commit」** 保存到 `master` 分支。
+   - *(若页面此时已有「接入 SDK」选项，请直接选 **`Docker`** + 免费 **`CPU`**)*
+2. 上传空间文件：进入「空间文件 → 添加文件 → 上传文件」，打开电脑上的 `lp-tracker-ms` 文件夹，把里面的 **`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`tracker-version.json`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py` 共 12 个文件**全部选中拖入上传框（确保 `Dockerfile` 和 `app.py` 直接位于创空间根目录，不要多套一层子文件夹）。
+3. **关键避坑 ——「下一步：部署设置」必选 `Docker`**：
+   - 文件上传后点击 **「下一步：部署设置」** 时，**「应用部署框架 / SDK 类型」默认勾选的是 `Gradio` 或 `Static`，请务必手动切换为 `Docker`**！（千万别保留默认的 `Gradio` 或 `Static`，否则下一步确认页会红字拦截报错：**`部署入口文件 缺失：识别到当前配置的启动文件与选择的框架不匹配`**；若 `Docker` 选项置灰不可点，请先完成第 2 步绑定阿里云免费实名认证）；
+   - **云资源**：选择免费的 **`CPU` 基础档（2vCPU · 8GB/16GB 免费资源）**。
+4. 点击 **「确认并部署」**（或先提交文件到 `master` 分支，再执行下一步配好 `API_SECRET` 后重启上线）。
 
 ---
 
@@ -282,3 +283,4 @@
 | **5** | App 点保存测试报 **`HTTP 502 / 503 / 504`** 或“返回了网页而非 JSON” | 创空间此前休眠了，当前请求正在触发冷启动唤醒容器 | 等待 **20 ~ 40 秒**后再点一次「保存测试」即可连通；随后务必配好第 6 步的 UptimeRobot 5 分钟保活防止再次休眠 |
 | **6** | App 提示 **“管理密码 (API_SECRET) 不正确”** | App 填的密码与魔搭「设置 → 环境变量」不一致，或魔搭加完环境变量后忘了点重启 | 核对密码（注意首尾别多打空格），并在魔搭创空间设置页点一次 **「重启创空间」** |
 | **7** | 魔搭重启或更新代码后，之前录的轨迹会丢吗？ | `/mnt/workspace/leapauto-tracker.db` 挂载在独立持久盘上 | **不会丢！** 日常重启、休眠唤醒、更新代码数据均完好保留；但切记**不要删除创空间或修改创空间英文名**（删空间或改名会清空持久卷） |
+| **8** | 确认部署页报 **「部署入口文件 缺失：识别到当前配置的启动文件与选择的框架不匹配」** | 「下一步：部署设置」未将默认框架（`Gradio` / `Static`）切换为 **`Docker`**，或旧版 `README.md` 头部带有 `entry_file: app.py` | 返回上一步「部署设置」将应用部署框架改为 **`Docker`**（若置灰请先完成免费阿里云实名绑定）；若已选 `Docker` 仍提示，删除 `README.md` 顶部 `deployspec` / `entry_file: app.py` 两行或覆盖最新部署包即可 |

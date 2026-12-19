@@ -6,8 +6,6 @@ tags:
 - docker
 - fastapi
 license: Apache License 2.0
-deployspec:
-  entry_file: app.py
 ---
 
 # 离谱汽车 · 私有云端轨迹服务（魔搭创空间一键部署版 `lp-tracker-ms`）
@@ -29,22 +27,23 @@ deployspec:
 登录 [魔搭社区 https://www.modelscope.cn](https://www.modelscope.cn)，在「个人中心」完成**阿里云账号绑定与实名认证**（魔搭官方规定 Docker 创空间仅向实名用户免费开放，全程 0 费用、无需绑信用卡；**注意云资源只选免费的 `CPU 基础档（2vCPU · 8GB/16GB）`，切勿选付费机型**）。
 
 ### 方式 A：魔搭「快速创建并部署」一键上传（最简单，推荐）
-本目录已内置官方 `ms_deploy.json`（自动锁定 `docker` 模式、免费 `platform/2v-cpu-8g-mem` 算力与 `7860` 端口）及阿里云镜像加速 `Dockerfile`：
+本目录已内置符合魔搭最新 Schema 的官方 `ms_deploy.json`（自动锁定 `docker` 模式、免费 `platform/2v-cpu-16g-mem` 算力与 `7860` 端口）及阿里云镜像加速 `Dockerfile`：
 1. 打开魔搭 **[快速创建并部署页面](https://www.modelscope.cn/studios/create?template=quick)**（或在「创建创空间 → 编程式创空间」顶部切换至「**快速创建并部署**」）；
 2. 填写基础信息：
    - **创空间英文名**：如 `lp-tracker`
    - **可见性**：推荐选 **体验公开、代码仓库不可见（`protected`）** 或 **公开**（这样别人看不到你的仓库文件列表，同时能获得免登录墙的 `.ms.show` 域名供 App 和 UptimeRobot 使用；所有业务接口均由您的 `API_SECRET` 强加密保护）
 3. 将本地解压后的整个 **`lp-tracker-ms`** 文件夹直接上传并确认创建；
-4. 进入创空间 **「设置 → 环境变量」**，新增 **1 个必填环境变量**：
+4. 进入创空间 **「设置 → 密文变量（Secrets）」**，新增 **1 个必填环境变量**：
    | 变量名 | 示例值 | 说明 |
    | --- | --- | --- |
    | `API_SECRET` | 自定义 16 位以上强密码（字母+数字） | **唯一必填项**！用于加密零跑会话与 App 接口鉴权 |
 5. 点击设置页的 **「重启创空间 / 上线」**，等待约 1~3 分钟状态变为 **运行中（Running）**。
 
-### 方式 B：手动新建 Docker 创空间上传 / Git 推送
-1. 打开 [创建创空间](https://www.modelscope.cn/studios/create)：SDK 选 **Docker**，云资源选免费 **`CPU 基础档（2vCPU · 8GB/16GB）`**，可见性选 **体验公开、代码仓库不可见** 或 **公开**；
-2. 在「空间文件 → 添加文件 → 上传文件」中，将 `lp-tracker-ms/` 目录下的全部 11 个部署文件（`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py`）上传提交（或 `git push` 至 `master` 分支）；
-3. 在「设置 → 环境变量」添加 `API_SECRET`，点击 **上线 / 重启创空间**。
+### 方式 B：手动新建创空间上传（适配魔搭 2026 新版三步部署向导）/ Git 推送
+1. 打开 [创建创空间](https://www.modelscope.cn/studios/create)，填写英文名（如 `lp-tracker`），可见性选 **体验公开、代码仓库不可见** 或 **公开**；
+2. 在「空间文件 → 添加文件 → 上传文件」中，将 `lp-tracker-ms/` 目录下的全部 12 个部署文件（`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`tracker-version.json`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py`）上传至创空间根目录（不要多套一层子文件夹）；
+3. **关键避坑**：点击 **「下一步：部署设置」** 时，务必将 **「应用部署框架 / SDK 类型」** 从默认的 `Gradio` / `Static` 手动切换为 **`Docker`**（云资源选免费 **`CPU` 基础档**；切勿选 `Gradio` 或 `Static`，否则确认页会报 *“部署入口文件缺失：识别到当前配置的启动文件与选择的框架不匹配”*）；
+4. 在「密文管理 / 设置 → 密文变量」中添加 `API_SECRET`，点击 **确认并部署 / 重启创空间**。
 
 ---
 
