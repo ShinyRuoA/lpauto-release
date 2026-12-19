@@ -1,9 +1,9 @@
 {
-  "versionName": "6.0.2",
-  "versionCode": 6000002,
-  "tagName": "v6.0.2",
-  "publishedAt": "2026-12-19T05:18:22Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.0.2/-6.0.2.apk",
-  "sha256": "264bf42a94c99e0b33a429089d872d641f657aa16b0d975bb364e3330211e037",
-  "updateDescription": "1. 修复首页快捷操作栏上方在晴光/多云动态天气下因离屏遮罩亚像素边界产生的横向细线\n2. 优化展台天空与地面薄雾渐变边界衔接平滑度"
+  "versionName": "6.0.3",
+  "versionCode": 6000003,
+  "tagName": "v6.0.3",
+  "publishedAt": "2026-12-19T06:37:22Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.0.3/-6.0.3.apk",
+  "sha256": "0315d7de9bea8156dae08fcc1137b8271512f64f82ce5c74fc46541654adebd1",
+  "updateDescription": "1. 修复蒲公英应用内直连下载解析适配，更新全程在应用内直连下载调起安装，不再跳转外部网页\n2. 优化首次授予应用安装权限后返回自动唤起安装体验，免重复下载"
 }
