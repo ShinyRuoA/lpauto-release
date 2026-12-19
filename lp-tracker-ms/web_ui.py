@@ -1274,7 +1274,13 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const avgSpd = dist > 0 ? Math.round(dist / durHours) : 0;
     const maxSpd = Math.round(Number(trip.max_speed_kmh) || 0);
     let socTxt = "--";
-    if (trip.start_soc != null && trip.end_soc != null) {
+    const hasEc = trip.driver_ec_kwh != null || trip.ac_ec_kwh != null || trip.other_ec_kwh != null;
+    if (hasEc) {
+      const sumEc = Math.max(0, Number(trip.driver_ec_kwh) || 0) +
+        Math.max(0, Number(trip.ac_ec_kwh) || 0) +
+        Math.max(0, Number(trip.other_ec_kwh) || 0);
+      socTxt = sumEc.toFixed(1) + " kWh";
+    } else if (trip.start_soc != null && trip.end_soc != null) {
       const diff = (Number(trip.start_soc) - Number(trip.end_soc));
       socTxt = (diff >= 0 ? diff.toFixed(0) + "%" : "+" + Math.abs(diff).toFixed(0) + "%(回收)");
     }
@@ -1287,7 +1293,6 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     $("dtSocUsed").textContent = socTxt;
     $("dtPts").textContent = String(trip.point_count || currentPoints.length || 0);
 
-    const hasEc = trip.driver_ec_kwh != null || trip.ac_ec_kwh != null || trip.other_ec_kwh != null;
     const ecSec = $("dtEcSection");
     if (hasEc) {
       const dKwh = Math.max(0, Number(trip.driver_ec_kwh) || 0);
