@@ -191,6 +191,16 @@ def _to_int(value: Any) -> Optional[int]:
     return int(round(f)) if f is not None else None
 
 
+def _first_valid_soc(signal_map: Dict[str, Any], *keys: str) -> Optional[float]:
+    for key in keys:
+        if key not in signal_map:
+            continue
+        val = _to_float(signal_map.get(key))
+        if val is not None and 0.0 <= val <= 100.0:
+            return val
+    return None
+
+
 def _to_bool_flag(value: Any) -> Optional[bool]:
     if value is None:
         return None
@@ -628,25 +638,13 @@ def parse_telemetry(
 
     speed_kmh = _to_float(signal_map.get("1319") if "1319" in signal_map else signal_map.get("speed"))
     mileage_km = _to_float(signal_map.get("1318") if "1318" in signal_map else signal_map.get("totalMileage"))
-    soc = _to_float(
-        signal_map.get("100003")
-        if signal_map.get("100003") is not None
-        else (
-            signal_map.get("preciseSoc")
-            if signal_map.get("preciseSoc") is not None
-            else (signal_map.get("1204") if signal_map.get("1204") is not None else signal_map.get("soc"))
-        )
-    )
+    soc = _first_valid_soc(signal_map, "100003", "preciseSoc", "1204", "soc")
     raw_gear = signal_map.get("1010") if signal_map.get("1010") is not None else signal_map.get("gearStatus")
     gear = str(raw_gear).strip().upper() if raw_gear is not None else ""
     vehicle_state = _to_int(
         signal_map.get("1944") if signal_map.get("1944") is not None else signal_map.get("vehicleState")
     )
-    fuel_soc = _to_float(
-        signal_map.get("3235") if signal_map.get("3235") is not None else signal_map.get("fuelSoc")
-    )
-    if fuel_soc is not None and not (0.0 <= fuel_soc <= 100.0):
-        fuel_soc = None
+    fuel_soc = _first_valid_soc(signal_map, "3235", "fuelSoc")
 
     charge_state = _to_int(
         signal_map.get("1149") if signal_map.get("1149") is not None else signal_map.get("chargeState")

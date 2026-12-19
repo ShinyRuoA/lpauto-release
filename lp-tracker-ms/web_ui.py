@@ -137,7 +137,10 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     background: var(--bg-sidebar); border-right: 1px solid var(--border-soft);
     display: flex; flex-direction: column; min-height: 0; z-index: 25;
   }
-  .side-controls { padding: 12px 12px 10px; border-bottom: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 9px; }
+  .side-controls {
+    padding: 12px 12px 10px; border-bottom: 1px solid var(--border-soft);
+    display: flex; flex-direction: column; gap: 9px; position: relative; z-index: 20;
+  }
   .search-box {
     width: 100%; height: 35px; padding: 0 11px;
     background: rgba(255,255,255,0.045); border: 1px solid var(--border-soft);
@@ -145,24 +148,75 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .search-box:focus { border-color: rgba(255,255,255,0.28); }
   .filter-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .filter-tabs.has-years { grid-template-columns: 1.24fr 0.92fr 0.92fr 0.92fr; gap: 5px; }
   .filter-tab {
     height: 28px; border-radius: 7px; border: 1px solid transparent;
     background: transparent; color: var(--text-sub); font-size: 12px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap;
   }
   .filter-tab:hover { background: var(--bg-inset); color: var(--text-main); }
   .filter-tab.active {
     background: rgba(0, 200, 83, 0.16); border-color: rgba(0, 200, 83, 0.48);
     color: #4ade80; font-weight: 600;
   }
+  .mini-arrow { font-size: 9.5px; opacity: 0.85; line-height: 1; }
+
+  /* 高对比度纯实色跨年下拉账单浮层（不透明防背景杂光干扰，支持 10~20+ 年鼠标滚轮纵向滚动） */
+  .year-dropdown {
+    position: absolute; left: 12px; right: 12px; top: calc(100% - 2px);
+    background: #181f29; border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 11px; padding: 5px 5px 6px;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.75);
+    z-index: 30; display: none;
+  }
+  .year-dropdown.open { display: block; }
+  .yd-title {
+    padding: 5px 9px 6px; font-size: 10.5px; color: var(--text-muted);
+    border-bottom: 1px solid var(--border-soft); margin-bottom: 3px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .yd-scroll { max-height: 228px; overflow-y: auto; padding-right: 2px; }
+  .yd-scroll::-webkit-scrollbar { width: 5px; }
+  .yd-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 3px; }
+  .yd-item {
+    padding: 7px 9px; border-radius: 7px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; cursor: pointer; font-variant-numeric: tabular-nums;
+  }
+  .yd-item:hover { background: var(--bg-hover); }
+  .yd-item.selected { background: rgba(0, 200, 83, 0.15); color: #4ade80; font-weight: 600; }
+  .yd-left { display: flex; align-items: center; gap: 6px; }
+  .yd-dot { width: 6px; height: 6px; border-radius: 50%; background: transparent; flex-shrink: 0; }
+  .yd-item.selected .yd-dot { background: var(--accent-green); }
+  .yd-right { font-size: 11.5px; color: var(--text-sub); }
+  .yd-item.selected .yd-right { color: #4ade80; }
 
   .trip-list { flex: 1; overflow-y: auto; padding-bottom: 16px; }
   .trip-list::-webkit-scrollbar { width: 5px; }
   .trip-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 3px; }
+  .month-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 14px; background: #171d26;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    cursor: pointer; user-select: none;
+    position: sticky; top: 0; z-index: 3; transition: background 0.14s;
+  }
+  .month-header:hover { background: #1d2530; }
+  .mh-left { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--text-main); }
+  .mh-caret { display: inline-block; width: 11px; font-size: 10px; color: var(--text-sub); transition: transform 0.16s ease; }
+  .mh-caret.open { transform: rotate(90deg); color: #4ade80; }
+  .mh-badge {
+    font-size: 10.5px; font-weight: 500; padding: 1px 6px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06); color: var(--text-sub); font-variant-numeric: tabular-nums;
+  }
+  .mh-right { font-size: 11.5px; font-weight: 600; color: #4ade80; font-variant-numeric: tabular-nums; }
   .day-header {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 12px 14px 5px; font-size: 11.5px; color: var(--text-muted);
-    background: var(--bg-sidebar); position: sticky; top: 0; z-index: 2;
+    padding: 10px 14px 5px; font-size: 11.5px; color: var(--text-muted);
+    background: var(--bg-sidebar); font-variant-numeric: tabular-nums;
   }
+  .day-header .today-dot { color: var(--text-main); font-weight: 600; }
   .trip-item {
     padding: 11px 14px; border-bottom: 1px solid rgba(255,255,255,0.045);
     cursor: pointer; transition: background 0.14s; position: relative;
@@ -447,14 +501,15 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="workspace">
     <!-- 左侧行程列表 -->
     <aside id="sidebar" class="sidebar">
-      <div class="side-controls">
-        <input id="searchInput" class="search-box" type="search" placeholder="搜索地名 / 日期（如 12月17日）" />
+      <div id="sideControls" class="side-controls">
+        <input id="searchInput" class="search-box" type="search" placeholder="搜索地名 / 日期（如 2026-12 或 12月17日）" />
         <div class="filter-tabs" id="rangeTabs">
-          <button class="filter-tab active" data-days="0" type="button">全部</button>
+          <button id="btnAllYears" class="filter-tab active" data-days="0" type="button">全部</button>
           <button class="filter-tab" data-days="1" type="button">今天</button>
           <button class="filter-tab" data-days="7" type="button">7 天</button>
           <button class="filter-tab" data-days="30" type="button">30 天</button>
         </div>
+        <div id="yearDropdown" class="year-dropdown" role="menu"></div>
       </div>
       <div id="tripList" class="trip-list"></div>
     </aside>
@@ -647,6 +702,11 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   let selectedTripId = null;
   let currentPoints = [];
   let filterDays = 0;
+  let selectedYear = "all";
+  let yearDropdownOpen = false;
+  const expandedMonths = new Set();
+  const transientCollapsedMonths = new Set();
+  let monthsSeeded = false;
   let searchQuery = "";
 
   // 地图与回放状态
@@ -734,32 +794,112 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const d = new Date(ms);
     return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
   }
+  function fmtMonthKey(ms) {
+    const d = new Date(ms);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1);
+  }
   function fmtDayTitle(ms) {
     const d = new Date(ms);
     return (d.getMonth() + 1) + "月" + d.getDate() + "日 " + WEEK_NAMES[d.getDay()];
   }
-  function fmtDateTimeFull(ms) {
+  function fmtDateTimeFull(ms, refYear) {
     if (!ms) return "--";
     const d = new Date(ms);
-    return (d.getMonth() + 1) + "月" + pad2(d.getDate()) + "日 " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+    const curY = refYear != null ? refYear : new Date().getFullYear();
+    const yPrefix = d.getFullYear() !== curY ? (d.getFullYear() + "年") : "";
+    return yPrefix + (d.getMonth() + 1) + "月" + pad2(d.getDate()) + "日 " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
   }
-  function fmtParkedPeriodHtml(startMs, endMs) {
+  function fmtParkedPeriodHtml(startMs, endMs, refYear) {
     if (!startMs) return "--";
+    const curY = refYear != null ? refYear : new Date().getFullYear();
     const s = new Date(startMs);
-    const sDate = (s.getMonth() + 1) + "月" + pad2(s.getDate()) + "日";
+    const sY = s.getFullYear();
+    const e = (endMs && endMs > startMs) ? new Date(endMs) : null;
+    const eY = e ? e.getFullYear() : sY;
+    const needSY = (sY !== curY) || (sY !== eY);
+    const sDate = (needSY ? (sY + "年") : "") + (s.getMonth() + 1) + "月" + pad2(s.getDate()) + "日";
     const sTime = pad2(s.getHours()) + ":" + pad2(s.getMinutes());
-    if (!endMs || endMs <= startMs) {
+    if (!e) {
       return escHtml(sDate + " " + sTime);
     }
-    const e = new Date(endMs);
-    const eDate = (e.getMonth() + 1) + "月" + pad2(e.getDate()) + "日";
+    const needEY = (eY !== curY) || (sY !== eY);
+    const eDate = (needEY ? (eY + "年") : "") + (e.getMonth() + 1) + "月" + pad2(e.getDate()) + "日";
     const eTime = pad2(e.getHours()) + ":" + pad2(e.getMinutes());
-    if (s.getFullYear() === e.getFullYear() && sDate === eDate) {
+    if (sY === eY && s.getMonth() === e.getMonth() && s.getDate() === e.getDate()) {
       return '<span style="white-space:nowrap;">' + escHtml(sDate) + '</span> ' +
         '<span style="white-space:nowrap;">' + escHtml(sTime + " → " + eTime) + '</span>';
     }
     return '<div style="white-space:nowrap;">' + escHtml(sDate + " " + sTime) + '</div>' +
       '<div style="white-space:nowrap;color:var(--text-sub);font-size:11.5px;">→ ' + escHtml(eDate + " " + eTime) + '</div>';
+  }
+  function summarizeTripYears(trips) {
+    const byYear = new Map();
+    let totalCount = 0;
+    let totalKm = 0;
+    for (const t of (trips || [])) {
+      if (!t || !t.start_time_ms) continue;
+      const yr = new Date(t.start_time_ms).getFullYear();
+      if (!isFinite(yr)) continue;
+      const dist = Number(t.distance_km) || 0;
+      totalCount++;
+      totalKm += dist;
+      let entry = byYear.get(yr);
+      if (!entry) {
+        entry = { year: yr, count: 0, km: 0 };
+        byYear.set(yr, entry);
+      }
+      entry.count++;
+      entry.km += dist;
+    }
+    const years = Array.from(byYear.values()).sort((a, b) => b.year - a.year);
+    return { totalCount, totalKm, years, isMultiYear: years.length >= 2 };
+  }
+  function groupTripsByMonthAndDay(trips, nowMs, selectedYr) {
+    const refMs = nowMs || Date.now();
+    const curYear = new Date(refMs).getFullYear();
+    const todayKey = fmtDateKey(refMs);
+    const months = [];
+    const byMonth = new Map();
+    const explicitSingleYear = Boolean(selectedYr && selectedYr !== "all");
+
+    for (const t of (trips || [])) {
+      if (!t || !t.start_time_ms) continue;
+      const d = new Date(t.start_time_ms);
+      const yr = d.getFullYear();
+      const mo = d.getMonth() + 1;
+      const ym = yr + "-" + pad2(mo);
+      let mg = byMonth.get(ym);
+      if (!mg) {
+        const showYearPrefix = !explicitSingleYear && yr !== curYear;
+        const title = (showYearPrefix ? (yr + "年") : "") + pad2(mo) + "月";
+        mg = { ym, year: yr, month: mo, title, count: 0, km: 0, days: [], _byDay: new Map() };
+        byMonth.set(ym, mg);
+        months.push(mg);
+      }
+      const dist = Number(t.distance_km) || 0;
+      mg.count++;
+      mg.km += dist;
+
+      const dk = fmtDateKey(t.start_time_ms);
+      let dg = mg._byDay.get(dk);
+      if (!dg) {
+        const isToday = dk === todayKey;
+        const baseDayTitle = fmtDayTitle(t.start_time_ms);
+        dg = {
+          key: dk,
+          isToday,
+          title: isToday ? ("今天 · " + baseDayTitle) : baseDayTitle,
+          trips: [],
+          km: 0
+        };
+        mg._byDay.set(dk, dg);
+        mg.days.push(dg);
+      }
+      dg.trips.push(t);
+      dg.km += dist;
+    }
+    for (const mg of months) { delete mg._byDay; }
+    return months;
   }
   function fmtMMSS(sec) {
     const s = Math.max(0, Math.round(sec));
@@ -838,6 +978,11 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     apiSecret = "";
     allTrips = [];
     currentPoints = [];
+    selectedYear = "all";
+    yearDropdownOpen = false;
+    expandedMonths.clear();
+    transientCollapsedMonths.clear();
+    monthsSeeded = false;
     trackCache.clear();
     $("secretField").value = "";
     $("appShell").classList.remove("unlocked");
@@ -845,11 +990,12 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   });
 
   async function fetchAllTripsPaginated(maxTotal) {
-    const cap = maxTotal || 2500;
+    const cap = maxTotal || 6000;
+    const maxPages = Math.max(6, Math.ceil(cap / 500));
     const collected = [];
     const seen = new Set();
     let cursor = null;
-    for (let page = 0; page < 6 && collected.length < cap; page++) {
+    for (let page = 0; page < maxPages && collected.length < cap; page++) {
       let url = "./api/trips?limit=500";
       if (cursor && cursor > 0) url += "&before_start_ms=" + encodeURIComponent(cursor);
       const tr = await apiFetch(url);
@@ -890,7 +1036,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     try {
       const res = await apiFetch("./api/trips/backfill-ec", { method: "POST", json: { limit: 20 } });
       if (res && Number(res.settled || 0) > 0) {
-        allTrips = await fetchAllTripsPaginated(2500);
+        allTrips = await fetchAllTripsPaginated(6000);
         applyFiltersAndRenderList();
         if (selectedTripId) {
           const cur = allTrips.find(t => t.id === selectedTripId);
@@ -907,7 +1053,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     try {
       const [st, tripsList, ch] = await Promise.all([
         apiFetch("./api/status"),
-        fetchAllTripsPaginated(2500),
+        fetchAllTripsPaginated(6000),
         apiFetch("./api/charge-ledger?limit=500").catch(() => null)
       ]);
       statusData = st;
@@ -967,21 +1113,87 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
   }
 
-  // ==================== 侧边栏过滤与行程列表渲染 ====================
+  // ==================== 侧边栏过滤与行程列表渲染（方式 A-1：跨年下拉账单 + 月度可折叠分组） ====================
+  function closeYearDropdown() {
+    yearDropdownOpen = false;
+    const dd = $("yearDropdown");
+    if (dd) dd.classList.remove("open");
+  }
+
+  function renderYearFilterControls(yearSummary, curYear) {
+    const tabsWrap = $("rangeTabs");
+    const allBtn = $("btnAllYears");
+    const dd = $("yearDropdown");
+    if (!tabsWrap || !allBtn || !dd) return;
+
+    if (selectedYear !== "all" && !yearSummary.years.some(y => String(y.year) === String(selectedYear))) {
+      selectedYear = "all";
+    }
+
+    if (!yearSummary.isMultiYear) {
+      tabsWrap.classList.remove("has-years");
+      allBtn.textContent = "全部";
+      closeYearDropdown();
+      dd.innerHTML = "";
+    } else {
+      tabsWrap.classList.add("has-years");
+      const btnLabel = selectedYear === "all" ? "全部年份" : (selectedYear + "年");
+      allBtn.innerHTML = '<span>' + escHtml(btnLabel) + '</span><span class="mini-arrow">▾</span>';
+
+      let itemsHtml =
+        '<div class="yd-item' + (selectedYear === "all" ? ' selected' : '') + '" data-pick-year="all">' +
+          '<div class="yd-left"><span class="yd-dot"></span><span>全部年份</span></div>' +
+          '<div class="yd-right">' + yearSummary.totalCount.toLocaleString() + ' 趟 · ' + Math.round(yearSummary.totalKm).toLocaleString() + ' km</div>' +
+        '</div>';
+      for (const y of yearSummary.years) {
+        const isSel = String(y.year) === String(selectedYear);
+        const ySuffix = y.year === curYear ? " (今年)" : "";
+        itemsHtml +=
+          '<div class="yd-item' + (isSel ? ' selected' : '') + '" data-pick-year="' + y.year + '">' +
+            '<div class="yd-left"><span class="yd-dot"></span><span>' + y.year + ' 年' + ySuffix + '</span></div>' +
+            '<div class="yd-right">' + y.count.toLocaleString() + ' 趟 · ' + Math.round(y.km).toLocaleString() + ' km</div>' +
+          '</div>';
+      }
+      dd.innerHTML =
+        '<div class="yd-title"><span>按年份筛选（共 ' + yearSummary.years.length + ' 年）</span><span>趟数 · 年度里程</span></div>' +
+        '<div class="yd-scroll">' + itemsHtml + '</div>';
+      dd.classList.toggle("open", yearDropdownOpen);
+    }
+
+    document.querySelectorAll("#rangeTabs .filter-tab").forEach(b => {
+      const bDays = Number(b.getAttribute("data-days")) || 0;
+      b.classList.toggle("active", bDays === filterDays);
+    });
+  }
+
   function applyFiltersAndRenderList() {
     const nowMs = Date.now();
+    const curYear = new Date(nowMs).getFullYear();
     const todayKey = fmtDateKey(nowMs);
     const q = searchQuery.trim().toLowerCase();
+
+    const yearSummary = summarizeTripYears(allTrips);
+    renderYearFilterControls(yearSummary, curYear);
 
     filteredTrips = allTrips.filter(t => {
       if (filterDays === 1) {
         if (fmtDateKey(t.start_time_ms) !== todayKey) return false;
       } else if (filterDays > 1) {
         if (nowMs - t.start_time_ms > filterDays * 86400000) return false;
+      } else if (selectedYear !== "all") {
+        if (String(new Date(t.start_time_ms).getFullYear()) !== String(selectedYear)) return false;
       }
       if (q) {
         const names = tripDisplayNames(t);
-        const dayStr = fmtDayTitle(t.start_time_ms) + " " + fmtDateKey(t.start_time_ms);
+        const dt = new Date(t.start_time_ms);
+        const yNum = dt.getFullYear();
+        const mNum = dt.getMonth() + 1;
+        const dNum = dt.getDate();
+        const dayStr =
+          fmtDayTitle(t.start_time_ms) + " " +
+          fmtDateKey(t.start_time_ms) + " " +
+          yNum + "年" + mNum + "月" + dNum + "日 " +
+          yNum + "年" + pad2(mNum) + "月";
         const hay = (names.s + " " + names.e + " " + dayStr + " " + (t.distance_km || "")).toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -994,59 +1206,82 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return;
     }
 
-    // 按自然日聚合趟数与当日总里程
-    const groups = [];
-    const byDay = new Map();
-    for (const t of filteredTrips) {
-      const dk = fmtDateKey(t.start_time_ms);
-      let g = byDay.get(dk);
-      if (!g) {
-        g = { key: dk, title: fmtDayTitle(t.start_time_ms), trips: [], km: 0 };
-        byDay.set(dk, g);
-        groups.push(g);
-      }
-      g.trips.push(t);
-      g.km += Number(t.distance_km) || 0;
+    const effectiveYrMode = filterDays === 0 ? selectedYear : "all";
+    const monthGroups = groupTripsByMonthAndDay(filteredTrips, nowMs, effectiveYrMode);
+    if (!monthsSeeded && monthGroups.length > 0) {
+      expandedMonths.add(monthGroups[0].ym);
+      monthsSeeded = true;
     }
+    const autoExpandMode = q.length > 0 || filterDays > 0;
 
     const htmlParts = [];
-    groups.forEach((g, gi) => {
-      if (gi > 0 || groups.length > 1) {
+    for (const mg of monthGroups) {
+      const isMonthOpen = autoExpandMode
+        ? !transientCollapsedMonths.has(mg.ym)
+        : expandedMonths.has(mg.ym);
+      htmlParts.push(
+        '<div class="month-header" data-ym="' + escHtml(mg.ym) + '">' +
+          '<div class="mh-left">' +
+            '<span class="mh-caret' + (isMonthOpen ? ' open' : '') + '">▶</span>' +
+            '<span>' + escHtml(mg.title) + '</span>' +
+            '<span class="mh-badge">' + mg.count + ' 趟</span>' +
+          '</div>' +
+          '<div class="mh-right">' + mg.km.toFixed(1) + ' km</div>' +
+        '</div>'
+      );
+      if (!isMonthOpen) continue;
+
+      for (const g of mg.days) {
         htmlParts.push(
-          '<div class="day-header"><span>' + escHtml(g.title) + '</span><span>' +
+          '<div class="day-header"><span class="' + (g.isToday ? 'today-dot' : '') + '">' + escHtml(g.title) + '</span><span>' +
           g.trips.length + ' 趟 · ' + g.km.toFixed(1) + ' km</span></div>'
         );
+        for (const t of g.trips) {
+          const names = tripDisplayNames(t);
+          const isSel = t.id === selectedTripId;
+          const isLive = t.status === "active";
+          const dist = (Number(t.distance_km) || 0).toFixed(1);
+          const dur = tripDurationMin(t);
+          const timeSpan = fmtHHMM(t.start_time_ms) + "–" + (isLive ? "今" : fmtHHMM(t.end_time_ms));
+          const socSpan = fmtTripSocSpan(t.start_soc, t.end_soc);
+          htmlParts.push(
+            '<div class="trip-item' + (isSel ? ' selected' : '') + '" data-tid="' + t.id + '">' +
+              '<div class="trip-route">' +
+                (isLive ? '<span class="live-tag">进行中</span>' : '') +
+                '<span>' + escHtml(names.s) + '</span>' +
+                '<span class="arrow">→</span>' +
+                '<span>' + escHtml(names.e) + '</span>' +
+              '</div>' +
+              '<div class="trip-meta">' +
+                '<span>' + timeSpan + '</span>' +
+                '<span class="trip-dist">' + dist + ' km</span>' +
+                '<span>' + dur + ' 分钟</span>' +
+                (socSpan ? '<span>' + socSpan + '</span>' : '') +
+              '</div>' +
+            '</div>'
+          );
+        }
       }
-      for (const t of g.trips) {
-        const names = tripDisplayNames(t);
-        const isSel = t.id === selectedTripId;
-        const isLive = t.status === "active";
-        const dist = (Number(t.distance_km) || 0).toFixed(1);
-        const dur = tripDurationMin(t);
-        const timeSpan = fmtHHMM(t.start_time_ms) + "–" + (isLive ? "今" : fmtHHMM(t.end_time_ms));
-        const socSpan = fmtTripSocSpan(t.start_soc, t.end_soc);
-        htmlParts.push(
-          '<div class="trip-item' + (isSel ? ' selected' : '') + '" data-tid="' + t.id + '">' +
-            '<div class="trip-route">' +
-              (isLive ? '<span class="live-tag">进行中</span>' : '') +
-              '<span>' + escHtml(names.s) + '</span>' +
-              '<span class="arrow">→</span>' +
-              '<span>' + escHtml(names.e) + '</span>' +
-            '</div>' +
-            '<div class="trip-meta">' +
-              '<span>' + timeSpan + '</span>' +
-              '<span class="trip-dist">' + dist + ' km</span>' +
-              '<span>' + dur + ' 分钟</span>' +
-              (socSpan ? '<span>' + socSpan + '</span>' : '') +
-            '</div>' +
-          '</div>'
-        );
-      }
-    });
+    }
     container.innerHTML = htmlParts.join("");
   }
 
   $("tripList").addEventListener("click", function(ev) {
+    const mh = ev.target.closest(".month-header");
+    if (mh) {
+      const ym = mh.getAttribute("data-ym");
+      if (!ym) return;
+      const autoExpandMode = searchQuery.trim().length > 0 || filterDays > 0;
+      if (autoExpandMode) {
+        if (transientCollapsedMonths.has(ym)) transientCollapsedMonths.delete(ym);
+        else transientCollapsedMonths.add(ym);
+      } else {
+        if (expandedMonths.has(ym)) expandedMonths.delete(ym);
+        else expandedMonths.add(ym);
+      }
+      applyFiltersAndRenderList();
+      return;
+    }
     const card = ev.target.closest(".trip-item");
     if (!card) return;
     const tid = Number(card.getAttribute("data-tid"));
@@ -1058,15 +1293,65 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   $("searchInput").addEventListener("input", function(ev) {
     searchQuery = ev.target.value || "";
+    transientCollapsedMonths.clear();
     applyFiltersAndRenderList();
   });
 
   $("rangeTabs").addEventListener("click", function(ev) {
     const btn = ev.target.closest(".filter-tab");
     if (!btn) return;
-    filterDays = Number(btn.getAttribute("data-days")) || 0;
-    document.querySelectorAll(".filter-tab").forEach(b => b.classList.toggle("active", b === btn));
+    const targetDays = Number(btn.getAttribute("data-days")) || 0;
+    if (targetDays === 0) {
+      const yearSummary = summarizeTripYears(allTrips);
+      if (yearSummary.isMultiYear) {
+        if (filterDays === 0) {
+          yearDropdownOpen = !yearDropdownOpen;
+        } else {
+          filterDays = 0;
+          transientCollapsedMonths.clear();
+          yearDropdownOpen = Boolean(ev.target.closest(".mini-arrow"));
+        }
+      } else {
+        filterDays = 0;
+        selectedYear = "all";
+        transientCollapsedMonths.clear();
+        closeYearDropdown();
+      }
+    } else {
+      filterDays = targetDays;
+      transientCollapsedMonths.clear();
+      closeYearDropdown();
+    }
     applyFiltersAndRenderList();
+  });
+
+  $("yearDropdown").addEventListener("click", function(ev) {
+    const item = ev.target.closest(".yd-item");
+    if (!item) return;
+    const picked = item.getAttribute("data-pick-year") || "all";
+    selectedYear = picked;
+    filterDays = 0;
+    transientCollapsedMonths.clear();
+    closeYearDropdown();
+    const firstMatch = picked === "all"
+      ? allTrips[0]
+      : allTrips.find(t => t && t.start_time_ms && String(new Date(t.start_time_ms).getFullYear()) === String(picked));
+    if (firstMatch && firstMatch.start_time_ms) {
+      expandedMonths.add(fmtMonthKey(firstMatch.start_time_ms));
+    }
+    applyFiltersAndRenderList();
+  });
+
+  document.addEventListener("click", function(ev) {
+    if (!yearDropdownOpen) return;
+    if (!ev.target.closest("#sideControls")) {
+      closeYearDropdown();
+    }
+  });
+  document.addEventListener("keydown", function(ev) {
+    if (ev.key === "Escape" && yearDropdownOpen) {
+      closeYearDropdown();
+    }
   });
 
   $("menuBtn").addEventListener("click", function() {
@@ -1301,8 +1586,11 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     $("dtBatterySection").classList.add("hidden");
     $("livePwrWrap").style.display = "none";
     $("liveBatTempWrap").style.display = "none";
-    applyFiltersAndRenderList();
     const trip = allTrips.find(t => t.id === tripId);
+    if (trip && trip.start_time_ms) {
+      expandedMonths.add(fmtMonthKey(trip.start_time_ms));
+    }
+    applyFiltersAndRenderList();
     if (!trip) return;
     renderDetailCard(trip);
 

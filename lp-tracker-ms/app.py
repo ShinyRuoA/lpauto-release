@@ -142,13 +142,21 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
             raise HTTPException(status_code=401, detail="Invalid or missing X-Tracker-Secret")
         service.rate_limiter.record_success(client_key)
 
+    no_cache_html_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+
     @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
     def web_dashboard() -> HTMLResponse:
-        return HTMLResponse(content=render_dashboard_html("ModelScope Studio"))
+        return HTMLResponse(
+            content=render_dashboard_html("ModelScope Studio"),
+            headers=no_cache_html_headers,
+        )
 
     @app.api_route("/guide", methods=["GET", "HEAD"], response_class=HTMLResponse)
     def web_deploy_guide() -> HTMLResponse:
-        return HTMLResponse(content=render_deploy_guide_html())
+        return HTMLResponse(
+            content=render_deploy_guide_html(),
+            headers=no_cache_html_headers,
+        )
 
     @app.api_route("/health", methods=["GET", "HEAD"])
     def health() -> Dict[str, str]:
