@@ -12,6 +12,9 @@ from db import TrackerDatabase
 from leap_client import LeapClient, LeapSession
 from poller import BackgroundTrackPoller
 
+TRACKER_SERVICE_VERSION = "6.0.0"
+TRACKER_SERVICE_VERSION_CODE = 6_000_000
+
 
 def verify_api_secret(provided: str, expected: str) -> bool:
     if not expected or len(expected.strip()) < 8:
@@ -134,6 +137,8 @@ class TrackerService:
         session = self.db.load_session()
         vin = session.selected_vin if session else None
         return {
+            "server_version": TRACKER_SERVICE_VERSION,
+            "server_version_code": TRACKER_SERVICE_VERSION_CODE,
             "session": session.masked_summary() if session else LeapSession().masked_summary(),
             "poller": self.poller.status_snapshot(),
             "storage": self.db.get_stats(vin=vin),

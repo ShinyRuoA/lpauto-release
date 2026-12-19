@@ -401,7 +401,7 @@
 3. 期望创空间英文名称：lp-tracker
 
 请严格按以下经实测验证的魔搭官方 OpenAPI v1 流程自动执行（全程仅在系统临时目录中操作，严禁将我的令牌写入项目文件或日志，执行完毕后彻底删除本地临时克隆目录与环境变量）：
-1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
+1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, tracker-version.json, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
 2) 调用 POST https://www.modelscope.cn/api/v1/login（JSON: {"AccessToken": "..."}）获取我的魔搭用户名（owner）；再调用 GET https://modelscope.cn/openapi/v1/studios/hardware（Authorization: Bearer &lt;令牌&gt;）获取当前账号可用的免费 CPU 规格名称（如 platform/2v-cpu-8g-mem）；
 3) 调用 POST https://modelscope.cn/openapi/v1/studios 创建创空间：owner=我的用户名，repo_name="lp-tracker"，display_name="LP Tracker"，sdk_type="docker"，visibility="protected"（体验公开、代码仓库不可见），hardware=第2步查到的免费 CPU 规格（严禁选用任何付费机型）；若已存在同名空间则直接复用；
 4) 在临时目录克隆 https://oauth2:&lt;令牌&gt;@www.modelscope.cn/studios/&lt;owner&gt;/lp-tracker.git，将 lp-tracker-ms 的全部部署文件覆盖至仓库根目录，commit 并 git push 到 master 分支；
@@ -420,6 +420,10 @@
   <!-- ==================== Tab 3：常见排错 FAQ（纯国内魔搭 + UptimeRobot） ==================== -->
   <section id="paneFaq" class="tab-pane">
     <div class="faq-item open">
+      <button class="faq-q" type="button"><span>🔄 收到 App「采集服务有新版本」提示时，如何 30 秒无损升级？</span><span>⌄</span></button>
+      <div class="faq-a"><b>升级代码绝不会丢失已存的历史行程、充电账单或登录凭据</b>（数据保存在独立的 <code>/mnt/workspace/leapauto-tracker.db</code> 持久盘中）。任选以下一种方式即可秒升：<br/>• <b>方式一（网页同名覆盖）</b>：打开公开仓 <code>https://github.com/stephenwang1011/lpauto-release</code> 下载最新 ZIP，解压将 <code>lp-tracker-ms/</code> 下的全部文件在魔搭创空间「空间文件 → 添加文件 → 上传文件」同名覆盖上传，点一次 <b>「重启创空间」</b> 即可；<br/>• <b>方式二（AI 一键代升级）</b>：切换到上方 <b>「🤖 AI 自动代配」</b> 标签复制提示词发给电脑上的 AI 助手（提示词会自动复用你现有的 <code>lp-tracker</code> 空间覆盖推送最新代码并触发重部署）。升级完成后回 App 点「重新检测」即可消除提醒。</div>
+    </div>
+    <div class="faq-item">
       <button class="faq-q" type="button"><span>1. UptimeRobot 刚建好就变红灯 Down，提示 Keyword exists？</span><span>⌄</span></button>
       <div class="faq-a"><code>Keyword to look for</code> 右侧下拉框保留了默认的 <code>Start incident when keyword exists</code>（填反了，导致服务正常在线反而报警！）。点进该监控点击 <b>Edit</b>，把右边下拉框改为 <b>Start incident when keyword does not exist</b> 保存即秒变绿灯 Up。</div>
     </div>
@@ -539,6 +543,12 @@
     document.querySelectorAll(".g-tab").forEach(function(b) { b.classList.toggle("active", b === btn); });
     document.querySelectorAll(".tab-pane").forEach(function(p) { p.classList.toggle("active", p.id === targetId); });
   });
+
+  const initPane = document.body.getAttribute("data-init-pane") || params.get("pane");
+  if (initPane && document.getElementById(initPane)) {
+    document.querySelectorAll(".g-tab").forEach(function(b) { b.classList.toggle("active", b.getAttribute("data-pane") === initPane); });
+    document.querySelectorAll(".tab-pane").forEach(function(p) { p.classList.toggle("active", p.id === initPane); });
+  }
 
   document.querySelectorAll(".faq-q").forEach(function(btn) {
     btn.addEventListener("click", function() { btn.parentElement.classList.toggle("open"); });

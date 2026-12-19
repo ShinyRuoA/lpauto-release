@@ -29,7 +29,7 @@ from pydantic import BaseModel
 from db import TrackerDatabase, normalize_database_url
 from leap_client import LeapApiError
 from poller import BackgroundTrackPoller, PollerConfig
-from service import TrackerService, extract_client_ip
+from service import TRACKER_SERVICE_VERSION, TrackerService, extract_client_ip
 from web_ui import render_dashboard_html, render_deploy_guide_html
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s")
@@ -152,7 +152,11 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
 
     @app.api_route("/health", methods=["GET", "HEAD"])
     def health() -> Dict[str, str]:
-        return {"status": "ok", "service": "leapauto-tracker"}
+        return {
+            "status": "ok",
+            "service": "leapauto-tracker",
+            "version": TRACKER_SERVICE_VERSION,
+        }
 
     @app.get("/api/status", dependencies=[Depends(require_secret)])
     def api_status() -> Dict[str, Any]:

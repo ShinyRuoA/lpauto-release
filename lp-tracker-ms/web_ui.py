@@ -899,8 +899,9 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const paused = !!poller.paused;
     $("pollerDot").className = "status-dot" + (paused ? " paused" : "");
     const car = sess.car_type ? (" · " + sess.car_type) : "";
+    const ver = (statusData && statusData.server_version) ? (" · v" + statusData.server_version) : "";
     const role = !sess.logged_in ? "待同步凭据" : (paused ? "已暂停" : "采集中");
-    $("roleBadge").textContent = role + car;
+    $("roleBadge").textContent = role + car + ver;
 
     const now = new Date();
     const curYm = now.getFullYear() + "-" + pad2(now.getMonth() + 1);
