@@ -1,9 +1,9 @@
 {
-  "versionName": "6.0.3",
-  "versionCode": 6000003,
-  "tagName": "v6.0.3",
-  "publishedAt": "2026-12-19T06:37:22Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.0.3/-6.0.3.apk",
-  "sha256": "0315d7de9bea8156dae08fcc1137b8271512f64f82ce5c74fc46541654adebd1",
-  "updateDescription": "1. 修复蒲公英应用内直连下载解析适配，更新全程在应用内直连下载调起安装，不再跳转外部网页\n2. 优化首次授予应用安装权限后返回自动唤起安装体验，免重复下载"
+  "versionName": "6.1.1",
+  "versionCode": 6001001,
+  "tagName": "v6.1.1",
+  "publishedAt": "2026-12-19T13:27:15Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.1.1/-6.1.1.apk",
+  "sha256": "6ddff422a2555e71b8dca06450630d7a4b3bd0a897ac27e2e92f8f97de7b321d",
+  "updateDescription": "1. 修复真机环境下因裁剪 publicsuffixes.gz 导致蒲公英应用内下载直链解析失败的问题"
 }
