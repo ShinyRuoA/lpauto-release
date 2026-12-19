@@ -1,9 +1,9 @@
 {
-  "versionName": "5.6.3",
-  "versionCode": 5006003,
-  "tagName": "v5.6.3",
-  "publishedAt": "2026-12-18T11:51:59Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v5.6.3/-5.6.3.apk",
-  "sha256": "8b2753c2c6c142de7eccb01a9550ab595209f47097d311fef2f3ecdc00c062a1",
-  "updateDescription": "1. 首页爱车展台新增高德实况动态天气光影（雨雪雷雾霾与丁达尔晴光）及原生雨雷环境音效，支持设置页自由预览与开关\n2. 动态轨迹升级魔搭国内 0 元免魔法极速部署方案（自带网页轨迹工作台），精简为两框配置并内置图文教程与 AI 自动代配提示词\n3. 行驶记录总览新增未配置动态轨迹直达胶囊，并修复长时已登录状态下同步凭据令牌过期失败问题\n4. 应用内更新切换至蒲公英国内极速通道，大幅提升新版本下载速度"
+  "versionName": "6.0.1",
+  "versionCode": 6000001,
+  "tagName": "v6.0.1",
+  "publishedAt": "2026-12-19T03:39:07Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.0.1/-6.0.1.apk",
+  "sha256": "45d0807ed062c8ba933f0d042e9d8796a11802534e5549034df8d9c049dc8483",
+  "updateDescription": "1. 行驶记录新增单次行程原厂「行车 / 空调 / 其他」度电能耗构成分布条，并以原厂实测度电统一校准单程电耗与花费\n2. 首页爱车展台新增「阴天」专属高空薄流云与银白漫射天光效果，设置页支持晴光/多云/阴天子档预览\n3. 新增本地加密 LRU 常驻点逆地理缓存与按车预热，大幅节省高德额度并实现冷启动首页秒出地名与实况天气\n4. 动态轨迹服务新增版本号检测与新版本升级提醒，网页工作台同步升级平滑转向车速箭头、动力电池趋势曲线及驻车掉电自愈回填"
 }
