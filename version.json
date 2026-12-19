@@ -1,9 +1,9 @@
 {
-  "versionName": "6.0.1",
-  "versionCode": 6000001,
-  "tagName": "v6.0.1",
-  "publishedAt": "2026-12-19T03:39:07Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.0.1/-6.0.1.apk",
-  "sha256": "45d0807ed062c8ba933f0d042e9d8796a11802534e5549034df8d9c049dc8483",
-  "updateDescription": "1. 行驶记录新增单次行程原厂「行车 / 空调 / 其他」度电能耗构成分布条，并以原厂实测度电统一校准单程电耗与花费\n2. 首页爱车展台新增「阴天」专属高空薄流云与银白漫射天光效果，设置页支持晴光/多云/阴天子档预览\n3. 新增本地加密 LRU 常驻点逆地理缓存与按车预热，大幅节省高德额度并实现冷启动首页秒出地名与实况天气\n4. 动态轨迹服务新增版本号检测与新版本升级提醒，网页工作台同步升级平滑转向车速箭头、动力电池趋势曲线及驻车掉电自愈回填"
+  "versionName": "6.0.2",
+  "versionCode": 6000002,
+  "tagName": "v6.0.2",
+  "publishedAt": "2026-12-19T05:18:22Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.0.2/-6.0.2.apk",
+  "sha256": "264bf42a94c99e0b33a429089d872d641f657aa16b0d975bb364e3330211e037",
+  "updateDescription": "1. 修复首页快捷操作栏上方在晴光/多云动态天气下因离屏遮罩亚像素边界产生的横向细线\n2. 优化展台天空与地面薄雾渐变边界衔接平滑度"
 }
