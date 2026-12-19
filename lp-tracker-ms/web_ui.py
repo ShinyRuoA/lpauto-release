@@ -183,7 +183,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     background: rgba(0,200,83,0.18); color: var(--accent-green); border: 1px solid rgba(0,200,83,0.45); flex-shrink: 0;
   }
   .trip-meta {
-    display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-sub);
+    display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-sub);
     font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden;
   }
   .trip-dist { color: #4ade80; font-weight: 600; }
@@ -743,11 +743,54 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const d = new Date(ms);
     return (d.getMonth() + 1) + "月" + pad2(d.getDate()) + "日 " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
   }
+  function fmtParkedPeriodHtml(startMs, endMs) {
+    if (!startMs) return "--";
+    const s = new Date(startMs);
+    const sDate = (s.getMonth() + 1) + "月" + pad2(s.getDate()) + "日";
+    const sTime = pad2(s.getHours()) + ":" + pad2(s.getMinutes());
+    if (!endMs || endMs <= startMs) {
+      return escHtml(sDate + " " + sTime);
+    }
+    const e = new Date(endMs);
+    const eDate = (e.getMonth() + 1) + "月" + pad2(e.getDate()) + "日";
+    const eTime = pad2(e.getHours()) + ":" + pad2(e.getMinutes());
+    if (s.getFullYear() === e.getFullYear() && sDate === eDate) {
+      return '<span style="white-space:nowrap;">' + escHtml(sDate) + '</span> ' +
+        '<span style="white-space:nowrap;">' + escHtml(sTime + " → " + eTime) + '</span>';
+    }
+    return '<div style="white-space:nowrap;">' + escHtml(sDate + " " + sTime) + '</div>' +
+      '<div style="white-space:nowrap;color:var(--text-sub);font-size:11.5px;">→ ' + escHtml(eDate + " " + eTime) + '</div>';
+  }
   function fmtMMSS(sec) {
     const s = Math.max(0, Math.round(sec));
     const m = Math.floor(s / 60);
     const r = s % 60;
     return pad2(m) + ":" + pad2(r);
+  }
+  function fmtSoc(v) {
+    if (v == null || v === "" || typeof v === "boolean") return null;
+    const n = Number(v);
+    if (!isFinite(n)) return null;
+    const clamped = Math.max(0, Math.min(100, n));
+    const r1 = Math.round((clamped + Number.EPSILON) * 10) / 10;
+    return Math.abs(r1).toFixed(1);
+  }
+  function fmtTripSocSpan(startSoc, endSoc) {
+    const s = fmtSoc(startSoc);
+    const e = fmtSoc(endSoc);
+    return (s !== null && e !== null) ? (s + "→" + e + "%") : "";
+  }
+  function fmtSocUsedFallback(startSoc, endSoc) {
+    const s = fmtSoc(startSoc);
+    const e = fmtSoc(endSoc);
+    if (s === null || e === null) return "--";
+    const diff1 = Math.round((Number(s) - Number(e)) * 10) / 10;
+    return diff1 >= 0 ? (Math.abs(diff1).toFixed(1) + "%") : ("+" + Math.abs(diff1).toFixed(1) + "%(回收)");
+  }
+  function fmtChargeSocSpan(startSoc, endSoc) {
+    const s = fmtSoc(startSoc);
+    const e = fmtSoc(endSoc);
+    return (s !== null && e !== null) ? (s + "% → " + e + "%") : "--";
   }
   function tripDurationMin(t) {
     const ms = Math.max(0, (t.end_time_ms || t.start_time_ms) - t.start_time_ms);
@@ -981,10 +1024,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         const dist = (Number(t.distance_km) || 0).toFixed(1);
         const dur = tripDurationMin(t);
         const timeSpan = fmtHHMM(t.start_time_ms) + "–" + (isLive ? "今" : fmtHHMM(t.end_time_ms));
-        let socSpan = "";
-        if (t.start_soc != null && t.end_soc != null) {
-          socSpan = Math.round(t.start_soc) + "→" + Math.round(t.end_soc) + "%";
-        }
+        const socSpan = fmtTripSocSpan(t.start_soc, t.end_soc);
         htmlParts.push(
           '<div class="trip-item' + (isSel ? ' selected' : '') + '" data-tid="' + t.id + '">' +
             '<div class="trip-route">' +
@@ -1074,21 +1114,41 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     if (!volts.length && !currs.length && !bTemps.length && !cTemps.length) return null;
 
     const avg = arr => arr.reduce((s, x) => s + x, 0) / arr.length;
+    const minVal = arr => {
+      let m = arr[0];
+      for (let i = 1; i < arr.length; i++) if (arr[i] < m) m = arr[i];
+      return m;
+    };
+    const maxVal = arr => {
+      let m = arr[0];
+      for (let i = 1; i < arr.length; i++) if (arr[i] > m) m = arr[i];
+      return m;
+    };
+    const maxAbsVal = arr => {
+      let m = Math.abs(arr[0]);
+      for (let i = 1; i < arr.length; i++) {
+        const v = Math.abs(arr[i]);
+        if (v > m) m = v;
+      }
+      return m;
+    };
     const voltTxt = volts.length ? (avg(volts).toFixed(1) + " V") : "--";
     let currTxt = "--";
     if (currs.length) {
       const meanC = avg(currs);
-      const peakC = Math.max(...currs.map(Math.abs));
+      const peakC = maxAbsVal(currs);
       const peakFmt = peakC >= 10 ? String(Math.round(peakC)) : peakC.toFixed(1);
       currTxt = meanC.toFixed(1) + "/" + peakFmt + " A";
     }
-    const bTempTxt = bTemps.length ? (Math.min(...bTemps).toFixed(1) + "~" + Math.max(...bTemps).toFixed(1) + " °C") : "--";
-    const cTempTxt = cTemps.length ? (Math.min(...cTemps).toFixed(1) + "~" + Math.max(...cTemps).toFixed(1) + " °C") : "--";
+    const bTempMin = bTemps.length ? minVal(bTemps) : 0;
+    const bTempMax = bTemps.length ? maxVal(bTemps) : 1;
+    const bTempTxt = bTemps.length ? (bTempMin.toFixed(1) + "~" + bTempMax.toFixed(1) + " °C") : "--";
+    const cTempTxt = cTemps.length ? (minVal(cTemps).toFixed(1) + "~" + maxVal(cTemps).toFixed(1) + " °C") : "--";
 
+    const maxDrive = pwrs.length ? Math.max(0, maxVal(pwrs)) : 0;
+    const minRegen = pwrs.length ? Math.min(0, minVal(pwrs)) : 0;
     let peakTxt = "实时曲线";
     if (pwrs.length) {
-      const maxDrive = Math.max(0, ...pwrs);
-      const minRegen = Math.min(0, ...pwrs);
       peakTxt = minRegen < -0.5
         ? ("峰 " + maxDrive.toFixed(1) + " / 回 " + minRegen.toFixed(1) + " kW")
         : ("峰值 " + maxDrive.toFixed(1) + " kW");
@@ -1104,10 +1164,10 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       hasPower: pwrs.length > 0,
       hasBatTemp: bTemps.length > 0,
       hasSpark: (pwrs.length >= 2 || bTemps.length >= 2),
-      pwrMin: pwrs.length ? Math.min(0, ...pwrs) : 0,
-      pwrMax: pwrs.length ? Math.max(1, ...pwrs) : 1,
-      tempMin: bTemps.length ? Math.min(...bTemps) : 0,
-      tempMax: bTemps.length ? Math.max(...bTemps) : 1,
+      pwrMin: minRegen,
+      pwrMax: pwrs.length ? Math.max(1, maxDrive) : 1,
+      tempMin: bTempMin,
+      tempMax: bTempMax,
       pwrSeries,
       tempSeries
     };
@@ -1282,8 +1342,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         Math.max(0, Number(trip.other_ec_kwh) || 0);
       socTxt = sumEc.toFixed(1) + " kWh";
     } else if (trip.start_soc != null && trip.end_soc != null) {
-      const diff = (Number(trip.start_soc) - Number(trip.end_soc));
-      socTxt = (diff >= 0 ? diff.toFixed(0) + "%" : "+" + Math.abs(diff).toFixed(0) + "%(回收)");
+      socTxt = fmtSocUsedFallback(trip.start_soc, trip.end_soc);
     }
     $("dtTitle").textContent = (trip.status === "active" ? "正在行驶中 · " : "") + fmtHHMM(trip.start_time_ms) + " 的行程";
     $("dtRoute").textContent = names.s + " → " + names.e;
@@ -2007,7 +2066,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const spd = isAtEnd ? 0 : Math.round(spd0 + (spd1 - spd0) * f);
     $("liveSpd").textContent = spd + " km/h";
     const socVal = lerpNullable(p0, p1, "soc", f);
-    const soc = socVal != null ? Math.round(socVal) + "%" : "--%";
+    const socFmt = fmtSoc(socVal);
+    const soc = socFmt !== null ? (socFmt + "%") : "--%";
     $("liveSoc").textContent = soc;
     $("btnPlay").textContent = playing ? "⏸" : "▶";
     $("dtInlinePlayBtn").textContent = playing ? "暂停" : "回放";
@@ -2179,7 +2239,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const rows = cycles.map(c => {
         const fast = !!c.is_fast_charge;
         const slices = Array.isArray(c.energy_slices) ? c.energy_slices.length : 0;
-        const socTxt = (c.start_soc != null && c.end_soc != null) ? (Math.round(c.start_soc) + "% → " + Math.round(c.end_soc) + "%") : "--";
+        const socTxt = fmtChargeSocSpan(c.start_soc, c.end_soc);
         const driven = c.settled_driven_km != null ? (Number(c.settled_driven_km).toFixed(1) + " km") : (c.is_in_progress ? "充电中" : "本周期内");
         return '<tr>' +
           '<td>' + escHtml(fmtDateTimeFull(c.start_time_ms)) + '</td>' +
@@ -2211,10 +2271,12 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (!drains.length) {
         html += '<div style="color:var(--text-muted);margin-bottom:18px;">暂无长时驻车掉电记录</div>';
       } else {
-        html += '<table class="data-table" style="margin-bottom:20px;"><thead><tr><th>静置时段</th><th>时长</th><th>掉电</th><th>哨兵占比</th></tr></thead><tbody>' +
-          drains.map(d => '<tr><td>' + escHtml(fmtDateTimeFull(d.start_time_ms)) + '</td><td>' + Number(d.duration_hours || 0).toFixed(1) + ' h</td><td>-' +
-            Number(d.soc_drop_pct || 0).toFixed(1) + '% (' + Number(d.energy_kwh || 0).toFixed(2) + ' kWh)</td><td>' +
-            Math.round((Number(d.sentry_active_ratio) || 0) * 100) + '%</td></tr>').join("") + '</tbody></table>';
+        html += '<table class="data-table" style="margin-bottom:20px;"><thead><tr><th>静置时段</th><th style="white-space:nowrap;">时长</th><th>掉电</th><th style="white-space:nowrap;">哨兵占比</th></tr></thead><tbody>' +
+          drains.map(d => '<tr><td>' + fmtParkedPeriodHtml(d.start_time_ms, d.end_time_ms) +
+            '</td><td style="white-space:nowrap;">' + Number(d.duration_hours || 0).toFixed(1) + ' h</td><td>' +
+            '<span style="white-space:nowrap;">-' + Number(d.soc_drop_pct || 0).toFixed(1) + '%</span> ' +
+            '<span style="white-space:nowrap;color:var(--text-sub);">(' + Number(d.energy_kwh || 0).toFixed(2) + ' kWh)</span>' +
+            '</td><td style="white-space:nowrap;">' + Math.round((Number(d.sentry_active_ratio) || 0) * 100) + '%</td></tr>').join("") + '</tbody></table>';
       }
       html += '<h4 style="margin-bottom:8px;">2. 每日四轮胎压与动力电池最低温快照</h4>';
       if (!snaps.length) {
