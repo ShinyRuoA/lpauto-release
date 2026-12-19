@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -432,11 +433,14 @@ class TrackerDatabase:
         self._last_point_by_trip_id: Dict[int, Optional[Dict[str, Any]]] = {}
         self._profile_cap_by_vin: Dict[str, Optional[float]] = {}
         self._has_pending_ec_by_vin: Dict[str, bool] = {}
+        self._sqlite_file_path: Optional[str] = None
 
         if self.is_sqlite:
             sqlite_path = self.database_url[len("sqlite:///") :] if self.database_url.startswith("sqlite:///") else ":memory:"
             if sqlite_path != ":memory:" and not sqlite_path.startswith("file:"):
-                parent_dir = os.path.dirname(os.path.abspath(sqlite_path))
+                abs_sqlite_path = os.path.abspath(sqlite_path)
+                self._sqlite_file_path = abs_sqlite_path
+                parent_dir = os.path.dirname(abs_sqlite_path)
                 if parent_dir:
                     os.makedirs(parent_dir, exist_ok=True)
             self._sqlite_conn = sqlite3.connect(sqlite_path, timeout=15.0, check_same_thread=False)
@@ -1774,7 +1778,36 @@ class TrackerDatabase:
                 ps_row = cur.fetchone()
                 page_count = int(pc_row[0] or 0) if pc_row else 0
                 page_size = int(ps_row[0] or 0) if ps_row else 0
-                db_bytes = page_count * page_size
+                pragma_bytes = page_count * page_size
+                file_sum_bytes = 0
+                if self._sqlite_file_path:
+                    for suffix in ("", "-wal", "-shm"):
+                        try:
+                            st_res = os.stat(self._sqlite_file_path + suffix)
+                            file_sum_bytes += max(0, int(st_res.st_size))
+                        except OSError:
+                            pass
+                    parent_dir = os.path.dirname(self._sqlite_file_path) or "."
+                    try:
+                        usage = shutil.disk_usage(parent_dir)
+                        total_b = int(usage.total)
+                        used_b = int(usage.used)
+                        free_b = int(usage.free)
+                        if total_b > 0:
+                            stats["disk_total_bytes"] = total_b
+                            stats["disk_used_bytes"] = max(0, used_b)
+                            stats["disk_free_bytes"] = max(0, free_b)
+                            stats["disk_usage_pct"] = round(
+                                min(100.0, max(0.0, (float(used_b) / float(total_b)) * 100.0)),
+                                2,
+                            )
+                            norm_p = self._sqlite_file_path.replace("\\", "/")
+                            stats["volume_kind"] = (
+                                "persistent_workspace" if norm_p.startswith("/mnt/workspace/") else "local_disk"
+                            )
+                    except OSError:
+                        pass
+                db_bytes = max(pragma_bytes, file_sum_bytes)
                 stats["db_size_bytes"] = db_bytes
                 stats["db_size_mb"] = round(db_bytes / (1024.0 * 1024.0), 2)
             else:
@@ -1801,7 +1834,9 @@ class TrackerDatabase:
                 meta_bytes = int(sz_row.get("meta_bytes") or 0)
                 data_bytes = trips_bytes + pts_bytes + meta_bytes
                 free_quota_mb = 512.0
+                quota_bytes = int(free_quota_mb * 1024.0 * 1024.0)
                 db_mb = db_bytes / (1024.0 * 1024.0)
+                usage_pct = round(min(100.0, max(0.0, (db_mb / free_quota_mb) * 100.0)), 2)
                 stats["db_size_bytes"] = db_bytes
                 stats["db_size_mb"] = round(db_mb, 2)
                 stats["data_tables_bytes"] = data_bytes
@@ -1811,6 +1846,11 @@ class TrackerDatabase:
                 stats["neon_free_quota_mb"] = free_quota_mb
                 stats["neon_free_usage_pct"] = round((db_mb / free_quota_mb) * 100.0, 2)
                 stats["neon_remaining_mb"] = round(max(0.0, free_quota_mb - db_mb), 2)
+                stats["disk_total_bytes"] = quota_bytes
+                stats["disk_used_bytes"] = db_bytes
+                stats["disk_free_bytes"] = max(0, quota_bytes - db_bytes)
+                stats["disk_usage_pct"] = usage_pct
+                stats["volume_kind"] = "cloud_quota"
 
             cur.close()
             return stats

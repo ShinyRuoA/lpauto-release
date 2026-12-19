@@ -117,8 +117,16 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   .top-right { display: flex; align-items: center; gap: 14px; overflow-x: auto; scrollbar-width: none; }
   .top-right::-webkit-scrollbar { display: none; }
-  .top-stats { display: flex; align-items: center; gap: 14px; font-size: 12.5px; color: var(--text-sub); white-space: nowrap; }
+  .top-stats { display: flex; align-items: center; gap: 13px; font-size: 12.5px; color: var(--text-sub); white-space: nowrap; }
   .top-stats b { color: var(--text-main); font-weight: 700; margin-left: 3px; font-variant-numeric: tabular-nums; }
+  .stat-storage-chip {
+    padding: 3px 9px; border-radius: 7px;
+    background: rgba(0, 200, 83, 0.10); border: 1px solid rgba(0, 200, 83, 0.34);
+    cursor: pointer; transition: background 0.15s, border-color 0.15s;
+  }
+  .stat-storage-chip:hover { background: rgba(0, 200, 83, 0.18); border-color: rgba(0, 200, 83, 0.55); }
+  .stat-storage-chip.warn { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.48); }
+  .stat-storage-chip.warn b { color: #fbbf24; }
   .top-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
   .pill-btn {
     height: 30px; padding: 0 11px; border-radius: 8px;
@@ -424,7 +432,39 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   .tag-fast { color: var(--accent-warn); font-weight: 600; }
   .tag-slow { color: var(--accent-green); font-weight: 600; }
 
-  .admin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .admin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 13px; }
+  .storage-panel {
+    background: #12171f; border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px; padding: 12px 14px; margin-bottom: 13px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .sp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; flex-wrap: wrap; }
+  .sp-title { font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 7px; }
+  .sp-sub-tag {
+    font-size: 10.5px; font-weight: 500; padding: 1px 7px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06); color: var(--text-sub);
+  }
+  .sp-pct { font-size: 12px; font-weight: 700; color: #4ade80; font-variant-numeric: tabular-nums; }
+  .sp-pct.warn { color: var(--accent-warn); }
+  .sp-bar-track {
+    height: 7px; width: 100%; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08); overflow: hidden; display: flex;
+  }
+  .sp-bar-db { background: var(--accent-green); height: 100%; transition: width 0.24s ease; }
+  .sp-bar-other { background: rgba(255, 255, 255, 0.28); height: 100%; transition: width 0.24s ease; }
+  .sp-bar-other.warn { background: var(--accent-warn); }
+  .sp-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; font-variant-numeric: tabular-nums; }
+  .spm-item {
+    background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 9px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  }
+  .spm-lbl { font-size: 11px; color: var(--text-sub); display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .spm-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .spm-val { font-size: 14px; font-weight: 700; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .spm-val.good { color: #4ade80; }
+  .spm-val.warn { color: #fbbf24; }
+  .spm-hint { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @media (max-width: 640px) { .sp-metrics { grid-template-columns: repeat(2, 1fr); } }
   .admin-pre {
     background: #0d1117; border: 1px solid var(--border-soft); border-radius: 10px;
     padding: 12px; font-family: Consolas, Monaco, monospace; font-size: 12px;
@@ -487,6 +527,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <span>总里程 <b id="statTotalKm">0.0 km</b></span>
         <span>本月 <b id="statMonthKm">0.0 km</b></span>
         <span>充电 <b id="statCharge">-</b></span>
+        <span id="statStorageWrap" class="stat-storage-chip" style="display:none;" title="点击查看存储空间详情">存储 <b id="statStorage">-</b></span>
       </div>
       <div class="top-actions">
         <button id="btnChargeModal" class="pill-btn" type="button">充电记录</button>
@@ -672,6 +713,41 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <button id="admPause" class="pill-btn" type="button">暂停采集</button>
         <button id="admResume" class="pill-btn" type="button">恢复采集</button>
         <button id="admClearAuth" class="pill-btn" type="button" style="color:#fca5a5;">清空云端凭据</button>
+      </div>
+      <div id="admStoragePanel" class="storage-panel" style="display:none;">
+        <div class="sp-head">
+          <div class="sp-title">
+            <span>存储空间状态</span>
+            <span id="admSpBackend" class="sp-sub-tag">SQLite 持久盘</span>
+          </div>
+          <div id="admSpPct" class="sp-pct">--</div>
+        </div>
+        <div id="admSpBarWrap" class="sp-bar-track">
+          <div id="admSpBarDb" class="sp-bar-db" style="width:0%;"></div>
+          <div id="admSpBarOther" class="sp-bar-other" style="width:0%;"></div>
+        </div>
+        <div class="sp-metrics">
+          <div class="spm-item">
+            <div class="spm-lbl"><span class="spm-dot" style="background:#00c853;"></span>轨迹库数据</div>
+            <div id="admSpDbVal" class="spm-val">--</div>
+            <div id="admSpDbHint" class="spm-hint">--</div>
+          </div>
+          <div class="spm-item">
+            <div class="spm-lbl"><span class="spm-dot" style="background:rgba(255,255,255,0.35);"></span>磁盘总已用</div>
+            <div id="admSpUsedVal" class="spm-val">--</div>
+            <div id="admSpTotalHint" class="spm-hint">--</div>
+          </div>
+          <div class="spm-item">
+            <div class="spm-lbl">磁盘可用空间</div>
+            <div id="admSpFreeVal" class="spm-val good">--</div>
+            <div id="admSpFreeHint" class="spm-hint">--</div>
+          </div>
+          <div class="spm-item">
+            <div class="spm-lbl">预计可继续记录</div>
+            <div id="admSpEstYears" class="spm-val">--</div>
+            <div class="spm-hint">按日均 1h 约 18MB/年</div>
+          </div>
+        </div>
       </div>
       <pre id="admOutput" class="admin-pre">点击上方按钮查看实时脱敏状态...</pre>
       <div class="import-box">
@@ -976,6 +1052,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     stopPlayback();
     clearSavedSecret();
     apiSecret = "";
+    statusData = null;
+    chargeData = null;
     allTrips = [];
     currentPoints = [];
     selectedYear = "all";
@@ -984,6 +1062,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     transientCollapsedMonths.clear();
     monthsSeeded = false;
     trackCache.clear();
+    renderStorageTelemetry(null);
     $("secretField").value = "";
     $("appShell").classList.remove("unlocked");
     $("lockOverlay").style.display = "flex";
@@ -1082,6 +1161,169 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
   }
 
+  const ELASTIC_VOLUME_THRESHOLD_BYTES = 100 * 1024 * 1024 * 1024 * 1024; // 100 TB 共享弹性云存储识别阈值
+
+  function fmtStorageBytes(bytes, compact) {
+    if (bytes == null || typeof bytes === "boolean") return "--";
+    const b = Number(bytes);
+    if (!isFinite(b) || b < 0) return "--";
+    if (b < 1024) return Math.round(b) + " B";
+    const kb = b / 1024;
+    if (kb < 1024) return kb.toFixed(1) + " KB";
+    const mb = kb / 1024;
+    if (mb < 1024) return (mb < 10 && !compact ? mb.toFixed(2) : mb.toFixed(1)) + " MB";
+    const gb = mb / 1024;
+    if (gb < 1024) return (compact ? gb.toFixed(1) : gb.toFixed(2)) + " GB";
+    const tb = gb / 1024;
+    return (compact ? tb.toFixed(1) : tb.toFixed(2)) + " TB";
+  }
+
+  function formatStorageTelemetry(storage) {
+    if (!storage || typeof storage !== "object") return null;
+    const dbBytes = (storage.db_size_bytes != null && isFinite(Number(storage.db_size_bytes)) && Number(storage.db_size_bytes) >= 0)
+      ? Number(storage.db_size_bytes)
+      : ((storage.db_size_mb != null && isFinite(Number(storage.db_size_mb)) && Number(storage.db_size_mb) >= 0)
+        ? Math.round(Number(storage.db_size_mb) * 1024 * 1024)
+        : -1);
+    if (dbBytes < 0) return null;
+
+    const totalBytes = (storage.disk_total_bytes != null && isFinite(Number(storage.disk_total_bytes)) && Number(storage.disk_total_bytes) > 0)
+      ? Number(storage.disk_total_bytes)
+      : ((storage.neon_free_quota_mb != null && isFinite(Number(storage.neon_free_quota_mb)) && Number(storage.neon_free_quota_mb) > 0)
+        ? Math.round(Number(storage.neon_free_quota_mb) * 1024 * 1024)
+        : -1);
+    const freeBytes = (storage.disk_free_bytes != null && isFinite(Number(storage.disk_free_bytes)) && Number(storage.disk_free_bytes) >= 0)
+      ? Number(storage.disk_free_bytes)
+      : ((storage.neon_remaining_mb != null && isFinite(Number(storage.neon_remaining_mb)) && Number(storage.neon_remaining_mb) >= 0)
+        ? Math.round(Number(storage.neon_remaining_mb) * 1024 * 1024)
+        : -1);
+    const usedBytes = (storage.disk_used_bytes != null && isFinite(Number(storage.disk_used_bytes)) && Number(storage.disk_used_bytes) >= 0)
+      ? Number(storage.disk_used_bytes)
+      : ((totalBytes > 0 && freeBytes >= 0) ? Math.max(0, totalBytes - freeBytes) : -1);
+
+    const hasDisk = totalBytes > 0 && freeBytes >= 0 && usedBytes >= 0;
+    const isElastic = hasDisk && totalBytes >= ELASTIC_VOLUME_THRESHOLD_BYTES;
+    const usagePct = (hasDisk && !isElastic)
+      ? Math.min(100, Math.max(0, (storage.disk_usage_pct != null && isFinite(Number(storage.disk_usage_pct)))
+        ? Number(storage.disk_usage_pct)
+        : ((usedBytes / totalBytes) * 100)))
+      : 0;
+
+    const isLowSpace = hasDisk && !isElastic && (
+      usagePct >= 92.0 ||
+      (totalBytes >= 2 * 1024 * 1024 * 1024 && freeBytes < 256 * 1024 * 1024) ||
+      freeBytes < 48 * 1024 * 1024
+    );
+
+    const dbLabel = fmtStorageBytes(dbBytes, false);
+    const dbCompact = fmtStorageBytes(dbBytes, true);
+    const backendName = storage.backend === "postgresql"
+      ? "PostgreSQL 云库"
+      : (storage.volume_kind === "persistent_workspace" ? "SQLite 持久盘 (WAL)" : "SQLite 本地库 (WAL)");
+
+    let topText = dbCompact;
+    let topTitle = "轨迹库占用 " + dbLabel + "（点击查看存储空间详情）";
+    let pctHeader = "仅统计数据库体积";
+    let usedVal = "--";
+    let totalHint = "未上报磁盘配额";
+    let freeVal = "--";
+    let freeHint = "状态正常";
+    let estYears = "--";
+    let dbBarPct = 0;
+    let otherBarPct = 0;
+
+    if (isElastic) {
+      topText = dbCompact + " / 弹性持久盘";
+      topTitle = "轨迹库占用 " + dbLabel + " · 云端弹性共享持久盘空间充裕";
+      pctHeader = "云端弹性持久卷 · 空间充裕";
+      usedVal = dbLabel;
+      totalHint = "弹性共享云存储";
+      freeVal = "充裕";
+      freeHint = "持久卷读写正常";
+      estYears = "> 50 年";
+      dbBarPct = 1.5;
+      otherBarPct = 0;
+    } else if (hasDisk) {
+      const freeCompact = fmtStorageBytes(freeBytes, true);
+      topText = dbCompact + " / 余 " + freeCompact;
+      usedVal = fmtStorageBytes(usedBytes, false);
+      totalHint = "总容量 " + fmtStorageBytes(totalBytes, true);
+      freeVal = fmtStorageBytes(freeBytes, false);
+      freeHint = isLowSpace ? "建议清理宿主机其他大文件" : "持久卷读写正常";
+      pctHeader = (isLowSpace ? "⚠️ " : "") + "磁盘使用率 " + usagePct.toFixed(1) + "% · " + (isLowSpace ? "可用空间不足" : "空间充裕");
+      topTitle = "轨迹库 " + dbLabel + " · 磁盘已用 " + usedVal + " / 可用 " + freeVal + " (" + totalHint + ")";
+
+      const estPerYearBytes = 18 * 1024 * 1024;
+      const yearsRaw = freeBytes / estPerYearBytes;
+      estYears = yearsRaw >= 50 ? "> 50 年" : (yearsRaw >= 1 ? ("约 " + Math.floor(yearsRaw) + " 年") : "< 1 年");
+
+      const rawDbPct = Math.min(100, Math.max(0, (dbBytes / totalBytes) * 100));
+      dbBarPct = dbBytes > 0 ? Math.max(0.8, rawDbPct) : 0;
+      otherBarPct = Math.max(0, Math.min(100 - dbBarPct, usagePct - rawDbPct));
+    }
+
+    const tripsCnt = Number(storage.trip_count) || 0;
+    const ptsCnt = Number(storage.point_count) || 0;
+    const dbHint = tripsCnt.toLocaleString() + " 趟 · " + ptsCnt.toLocaleString() + " 轨迹点";
+
+    return {
+      backendName,
+      isLowSpace,
+      hasDisk,
+      isElastic,
+      topText,
+      topTitle,
+      pctHeader,
+      dbLabel,
+      dbHint,
+      usedVal,
+      totalHint,
+      freeVal,
+      freeHint,
+      estYears,
+      dbBarPct,
+      otherBarPct
+    };
+  }
+
+  function renderStorageTelemetry(storage) {
+    const info = formatStorageTelemetry(storage);
+    const chip = $("statStorageWrap");
+    const panel = $("admStoragePanel");
+    if (!info) {
+      if (chip) chip.style.display = "none";
+      if (panel) panel.style.display = "none";
+      return;
+    }
+    if (chip) {
+      chip.style.display = "inline-flex";
+      chip.classList.toggle("warn", info.isLowSpace);
+      chip.title = info.topTitle;
+      $("statStorage").textContent = info.topText;
+    }
+    if (panel) {
+      panel.style.display = "flex";
+      $("admSpBackend").textContent = info.backendName;
+      const pctEl = $("admSpPct");
+      pctEl.textContent = info.pctHeader;
+      pctEl.classList.toggle("warn", info.isLowSpace);
+      $("admSpBarWrap").style.display = (info.hasDisk || info.isElastic) ? "flex" : "none";
+      $("admSpBarDb").style.width = info.dbBarPct.toFixed(2) + "%";
+      const otherEl = $("admSpBarOther");
+      otherEl.style.width = info.otherBarPct.toFixed(2) + "%";
+      otherEl.classList.toggle("warn", info.isLowSpace);
+      $("admSpDbVal").textContent = info.dbLabel;
+      $("admSpDbHint").textContent = info.dbHint;
+      $("admSpUsedVal").textContent = info.usedVal;
+      $("admSpTotalHint").textContent = info.totalHint;
+      const freeEl = $("admSpFreeVal");
+      freeEl.textContent = info.freeVal;
+      freeEl.className = "spm-val " + (info.isLowSpace ? "warn" : "good");
+      $("admSpFreeHint").textContent = info.freeHint;
+      $("admSpEstYears").textContent = info.estYears;
+    }
+  }
+
   function renderTopBar() {
     const poller = (statusData && statusData.poller) || {};
     const sess = (statusData && statusData.session) || {};
@@ -1111,6 +1353,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     } else {
       $("statCharge").textContent = "-";
     }
+    renderStorageTelemetry(statusData && statusData.storage);
   }
 
   // ==================== 侧边栏过滤与行程列表渲染（方式 A-1：跨年下拉账单 + 月度可折叠分组） ====================
@@ -2582,7 +2825,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
   });
 
-  $("btnAdminModal").addEventListener("click", async function() {
+  async function openAdminModalAndRefresh() {
     $("adminModal").classList.add("open");
     try {
       const st = await apiFetch("./api/status");
@@ -2592,7 +2835,9 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     } catch (err) {
       $("admOutput").textContent = "获取失败：" + err.message;
     }
-  });
+  }
+  $("btnAdminModal").addEventListener("click", openAdminModalAndRefresh);
+  $("statStorageWrap").addEventListener("click", openAdminModalAndRefresh);
 
   $("admRefresh").addEventListener("click", async () => {
     const st = await apiFetch("./api/status");
