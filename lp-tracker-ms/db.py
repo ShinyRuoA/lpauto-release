@@ -619,6 +619,7 @@ class TrackerDatabase:
         self._run_with_retry(_exec)
         self.repair_polluted_trip_times()
         self.repair_zero_distance_short_trips()
+        self.repair_missing_parked_drains_from_trips()
 
     def compute_gps_track_distance_km(self, trip_id: int, max_jump_km: float = 15.0) -> float:
         """基于已记录轨迹点计算单趟行程的真实 GPS 累计轨迹长度（km）。"""
@@ -3056,6 +3057,232 @@ class TrackerDatabase:
             rows = [dict(r) for r in cur.fetchall()]
             cur.close()
             return rows
+
+        return self._run_with_retry(_exec)
+
+    def repair_missing_parked_drains_from_trips(self) -> int:
+        """从相邻已完结行程的驻车空档（>=4h、掉电>=0.8%、里程未变且期间无补能）幂等回填因跨库迁移或蓝绿滚动部署漏记的驻车掉电。"""
+        from leap_client import estimate_battery_capacity_kwh
+
+        session = None
+        try:
+            session = self.load_session()
+        except Exception:
+            session = None
+
+        def _scan(conn: Any) -> List[Dict[str, Any]]:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT id, vin, start_time_ms, end_time_ms, start_mileage, end_mileage, start_soc, end_soc, start_fuel_soc
+                FROM trips
+                WHERE status = 'completed'
+                ORDER BY vin ASC, start_time_ms ASC, id ASC
+                """
+            )
+            all_trips = [dict(r) for r in cur.fetchall()]
+            if len(all_trips) < 2:
+                cur.close()
+                return []
+
+            cur.execute("SELECT vin, start_time_ms, end_time_ms FROM charge_cycles")
+            charges_by_vin: Dict[str, List[Tuple[int, int]]] = {}
+            for cr in cur.fetchall():
+                c_vin = str(cr["vin"] or "").strip()
+                if c_vin:
+                    charges_by_vin.setdefault(c_vin, []).append(
+                        (int(cr["start_time_ms"] or 0), int(cr["end_time_ms"] or 0))
+                    )
+
+            cur.execute("SELECT vin, start_time_ms, end_time_ms FROM parked_drain_logs")
+            existing_by_vin: Dict[str, List[Tuple[int, int]]] = {}
+            for dr in cur.fetchall():
+                d_vin = str(dr["vin"] or "").strip()
+                if d_vin:
+                    existing_by_vin.setdefault(d_vin, []).append(
+                        (int(dr["start_time_ms"] or 0), int(dr["end_time_ms"] or 0))
+                    )
+
+            cur.close()
+
+            by_vin: Dict[str, List[Dict[str, Any]]] = {}
+            for tr in all_trips:
+                v = str(tr.get("vin") or "").strip()
+                if v:
+                    by_vin.setdefault(v, []).append(tr)
+
+            candidates: List[Dict[str, Any]] = []
+            for v, v_trips in by_vin.items():
+                v_charges = charges_by_vin.get(v, [])
+                v_existing = existing_by_vin.get(v, [])
+                for i in range(len(v_trips) - 1):
+                    prev_t = v_trips[i]
+                    next_t = v_trips[i + 1]
+                    s_ms = int(prev_t.get("end_time_ms") or 0)
+                    e_ms = int(next_t.get("start_time_ms") or 0)
+                    dur_ms = e_ms - s_ms
+                    if not (4 * 3_600_000 <= dur_ms <= 30 * 24 * 3_600_000):
+                        continue
+                    if prev_t.get("end_soc") is None or next_t.get("start_soc") is None:
+                        continue
+                    s_soc = float(prev_t["end_soc"])
+                    e_soc = float(next_t["start_soc"])
+                    soc_drop = round(s_soc - e_soc, 2)
+                    if not (0.8 <= soc_drop <= 50.0):
+                        continue
+                    m1 = prev_t.get("end_mileage")
+                    m2 = next_t.get("start_mileage")
+                    if m1 is not None and m2 is not None and abs(float(m2) - float(m1)) > 1.0:
+                        continue
+                    has_charge = any(
+                        cs <= (e_ms + 600_000) and ce >= (s_ms - 600_000)
+                        for (cs, ce) in v_charges
+                    )
+                    if has_charge:
+                        continue
+                    already_logged = any(
+                        abs(es - s_ms) <= 1_800_000 or (es < e_ms and ee > s_ms)
+                        for (es, ee) in v_existing
+                    )
+                    if already_logged:
+                        continue
+                    candidates.append(
+                        {
+                            "vin": v,
+                            "start_time_ms": s_ms,
+                            "end_time_ms": e_ms,
+                            "start_soc": s_soc,
+                            "end_soc": e_soc,
+                            "soc_drop": soc_drop,
+                            "odometer_km": float(m1) if m1 is not None else (float(m2) if m2 is not None else None),
+                            "has_fuel": prev_t.get("start_fuel_soc") is not None or next_t.get("start_fuel_soc") is not None,
+                        }
+                    )
+            return candidates
+
+        to_insert = self._run_with_retry(_scan)
+        repaired = 0
+        for item in to_insert:
+            v = item["vin"]
+            custom_cap = self.get_cached_battery_capacity_kwh(v)
+            car_type = session.selected_car_type if (session and session.selected_vin == v) else ""
+            cap = (
+                custom_cap
+                if (custom_cap is not None and 10.0 <= custom_cap <= 200.0)
+                else estimate_battery_capacity_kwh(car_type, has_fuel=bool(item["has_fuel"]))
+            )
+            energy_kwh = round((float(item["soc_drop"]) / 100.0) * cap, 2)
+            if energy_kwh <= 0.05:
+                continue
+            rid = self.record_parked_drain(
+                vin=v,
+                start_time_ms=int(item["start_time_ms"]),
+                end_time_ms=int(item["end_time_ms"]),
+                start_soc=float(item["start_soc"]),
+                end_soc=float(item["end_soc"]),
+                energy_kwh=energy_kwh,
+                sentry_active_ratio=0.0,
+                min_battery_temp_c=None,
+                odometer_km=item["odometer_km"],
+            )
+            if rid is not None:
+                repaired += 1
+        return repaired
+
+    def get_latest_parked_baseline_from_trips(
+        self,
+        vin: str,
+        event_ts_ms: int,
+        cur_mileage: Optional[float],
+    ) -> Optional[Dict[str, Any]]:
+        """当蓝绿滚动部署（新容器先于旧容器 SIGTERM 启动）或硬崩溃导致内存快照缺失时，从上一趟停稳终点或最近停充终点无缝接续驻车基线。"""
+        clean_vin = (vin or "").strip()
+        if not clean_vin or event_ts_ms <= 0:
+            return None
+
+        def _exec(conn: Any) -> Optional[Dict[str, Any]]:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql("SELECT id FROM trips WHERE vin = %s AND status = 'active' LIMIT 1"),
+                (clean_vin,),
+            )
+            if cur.fetchone() is not None:
+                cur.close()
+                return None
+
+            cur.execute(
+                self._sql(
+                    """
+                    SELECT end_time_ms, end_soc, end_mileage
+                    FROM trips
+                    WHERE vin = %s AND status = 'completed' AND end_soc IS NOT NULL
+                    ORDER BY end_time_ms DESC, id DESC
+                    LIMIT 1
+                    """
+                ),
+                (clean_vin,),
+            )
+            last_trip = cur.fetchone()
+
+            cur.execute(
+                self._sql(
+                    """
+                    SELECT end_time_ms, end_soc, anchor_odometer_km, is_in_progress
+                    FROM charge_cycles
+                    WHERE vin = %s AND end_soc IS NOT NULL
+                    ORDER BY end_time_ms DESC, id DESC
+                    LIMIT 1
+                    """
+                ),
+                (clean_vin,),
+            )
+            last_chg = cur.fetchone()
+            cur.close()
+
+            if last_chg is not None and int(last_chg["is_in_progress"] or 0) == 1:
+                return None
+
+            t_end = int(last_trip["end_time_ms"] or 0) if last_trip is not None else 0
+            c_end = int(last_chg["end_time_ms"] or 0) if last_chg is not None else 0
+            if t_end <= 0 and c_end <= 0:
+                return None
+
+            if c_end > t_end:
+                base_ts = c_end
+                base_soc = float(last_chg["end_soc"])
+                base_odo = float(last_chg["anchor_odometer_km"]) if last_chg["anchor_odometer_km"] is not None else None
+            else:
+                base_ts = t_end
+                base_soc = float(last_trip["end_soc"])
+                base_odo = float(last_trip["end_mileage"]) if last_trip["end_mileage"] is not None else None
+
+            if not (0.0 <= base_soc <= 100.0):
+                return None
+            if not (0 < (event_ts_ms - base_ts) <= 72 * 3_600_000):
+                return None
+            if (
+                base_odo is not None
+                and cur_mileage is not None
+                and cur_mileage > 0.0
+                and abs(cur_mileage - base_odo) > 1.0
+            ):
+                return None
+
+            return {
+                "start_ts_ms": base_ts,
+                "last_ts_ms": base_ts,
+                "last_flushed_ms": base_ts,
+                "start_soc": base_soc,
+                "last_soc": base_soc,
+                "odometer_km": base_odo,
+                "sentry_on_ms": 0,
+                "sentry_total_ms": 0,
+                "last_sentry_state": None,
+                "last_sentry_ts_ms": 0,
+                "sentry_samples_total": 0,
+                "sentry_samples_on": 0,
+                "min_temp_c": None,
+            }
 
         return self._run_with_retry(_exec)
 

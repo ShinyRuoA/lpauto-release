@@ -325,6 +325,18 @@ class TripSegmentProcessor:
                         self._parked_watch_by_vin[vin] = pw
                 except Exception:
                     pass
+            elif cur_charge_state not in (1, 2, 4, 6):
+                # 蓝绿热部署或硬崩溃重启兜底：旧容器尚未停机刷盘时，自动从上一趟已完结行程终点（或最近停充终点）无缝恢复驻车起点
+                try:
+                    fallback_pw = self.db.get_latest_parked_baseline_from_trips(
+                        vin=vin,
+                        event_ts_ms=event_ts,
+                        cur_mileage=cur_mileage,
+                    )
+                    if fallback_pw is not None:
+                        self._parked_watch_by_vin[vin] = fallback_pw
+                except Exception:
+                    db_access_ok = False
 
         if db_access_ok:
             self._resumed_vins.add(vin)
