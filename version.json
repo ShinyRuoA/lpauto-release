@@ -1,9 +1,9 @@
 {
-  "versionName": "6.1.1",
-  "versionCode": 6001001,
-  "tagName": "v6.1.1",
-  "publishedAt": "2026-12-19T13:27:15Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.1.1/-6.1.1.apk",
-  "sha256": "6ddff422a2555e71b8dca06450630d7a4b3bd0a897ac27e2e92f8f97de7b321d",
-  "updateDescription": "1. 修复真机环境下因裁剪 publicsuffixes.gz 导致蒲公英应用内下载直链解析失败的问题"
+  "versionName": "6.1.2",
+  "versionCode": 6001002,
+  "tagName": "v6.1.2",
+  "publishedAt": "2026-12-19T15:29:22Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.1.2/-6.1.2.apk",
+  "sha256": "39d09d880cd2c4edef56dd9480299f68408a6cdbd776f8da63cd19e70d67b16a",
+  "updateDescription": "1. 设置页「动态轨迹服务配置」展开态新增云端存储空间状态展示与低空间提醒\n2. 更新内置魔搭创空间部署图文教程，适配新版 Docker 部署向导与排错指引\n3. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
 }
