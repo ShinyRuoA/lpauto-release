@@ -24,6 +24,8 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 APP_USER_HOST = "https://appuser.leapmotor.cn"
 GLOBAL_HOST = "https://app-gw-global-master.leapmotor.com"
+DRIVING_RECORD_HOST = "https://appgateway.leapmotor.com"
+LAST_WEEK_EC_PATH = "/carownerservice/v3/api/drivingrecord/getLastweekEC"
 
 DEFAULT_APP_VERSION = "1.23.05"
 DEFAULT_SUB_VERSION = "3.24.5-1"
@@ -1010,6 +1012,23 @@ class LeapClient:
             and re.search(r"expire|expired|invalid|过期|失效|无效|重新登录", msg)
         )
 
+    @staticmethod
+    def _is_old_auth_failure(resp: Dict[str, Any]) -> bool:
+        if str(resp.get("result") if resp.get("result") is not None else "") == "39":
+            return True
+        msg = f"{resp.get('msg', '')}{resp.get('message', '')}"
+        return bool(re.search(r"信息校验失败|第三方TOKEN失效|token.*失效|鉴权失败", msg, re.IGNORECASE))
+
+    def combined_app_and_gateway_headers(
+        self,
+        params: Optional[Dict[str, Optional[str]]] = None,
+        need_login: bool = True,
+    ) -> Dict[str, str]:
+        headers = self.old_app_headers(with_token=True)
+        if self.session.new_auth:
+            headers.update(self.new_gateway_headers(params=params, need_login=need_login))
+        return headers
+
     def _extract_new_auth(self, resp: Dict[str, Any]) -> NewAuth:
         data = resp.get("data")
         if not isinstance(data, dict) or not data.get("accessToken"):
@@ -1295,3 +1314,69 @@ class LeapClient:
             json_body={"vin": self.session.selected_vin},
         )
         return parse_telemetry(resp, vin=self.session.selected_vin, car_type=self.session.selected_car_type)
+
+    def query_energy_composition(
+        self,
+        begin_time: int,
+        end_time: int,
+        vin: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """只读查询零跑官方分项能耗构成接口（getLastweekEC：driverEC / acEC / otherEC），返回脱敏数值结构。"""
+        target_vin = (vin or self.session.selected_vin or "").strip()
+        if not target_vin:
+            raise LeapApiError("尚未选择车辆 VIN", stage="energy_composition")
+        if not self.session.old_auth:
+            raise LeapApiError("缺少旧链路凭据，请从手机 App 重新同步凭据", stage="energy_composition")
+
+        self.ensure_fresh_access_token()
+        old_exp = self.session.old_auth.expires_at_ms()
+        if old_exp > 0 and old_exp - now_ms() <= OLD_REFRESH_LEEWAY_MS and self.session.phone:
+            try:
+                self.refresh_old_token()
+            except Exception:
+                pass
+
+        def _once() -> Dict[str, Any]:
+            signed_q = self.old_signed_params(
+                {
+                    "begintime": str(int(begin_time)),
+                    "endtime": str(int(end_time)),
+                    "carvin": target_vin,
+                }
+            )
+            q_for_gw: Dict[str, Optional[str]] = {k: v for k, v in signed_q.items()}
+            hdrs = self.combined_app_and_gateway_headers(params=q_for_gw, need_login=True)
+            return self._request_json(
+                f"{DRIVING_RECORD_HOST}{LAST_WEEK_EC_PATH}",
+                method="GET",
+                headers=hdrs,
+                query=signed_q,
+            )
+
+        try:
+            resp = _once()
+        except LeapApiError as exc:
+            if exc.http_status in (401, 403):
+                self.refresh_access_token_with_fallback()
+                resp = _once()
+            else:
+                raise
+
+        if self._is_old_auth_failure(resp) or self._is_auth_failure(resp):
+            if self.session.phone:
+                self.refresh_old_token()
+            else:
+                self.refresh_access_token_with_fallback()
+            resp = _once()
+
+        data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+        return {
+            "begin_time": int(begin_time),
+            "end_time": int(end_time),
+            "result": resp.get("result"),
+            "code": resp.get("code"),
+            "driver_ec": _to_float(data.get("driverEC")),
+            "ac_ec": _to_float(data.get("acEC")),
+            "other_ec": _to_float(data.get("otherEC")),
+            "data_keys": sorted([k for k in data.keys() if k.lower() not in {"vin", "carvin", "token"}]),
+        }

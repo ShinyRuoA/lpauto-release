@@ -239,6 +239,23 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   .metric-val { font-size: 14.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .bat-section { margin-bottom: 11px; }
   .bat-section.hidden { display: none; }
+  .ec-section { margin-bottom: 11px; }
+  .ec-section.hidden { display: none; }
+  .ec-bar-track {
+    height: 6px; width: 100%; border-radius: 999px; overflow: hidden;
+    background: rgba(255,255,255,0.08); display: flex; gap: 1.5px; margin-bottom: 7px;
+  }
+  .ec-seg-drive { background: #00c853; height: 100%; transition: width 0.24s ease; }
+  .ec-seg-ac { background: #f59e0b; height: 100%; transition: width 0.24s ease; }
+  .ec-seg-other { background: #94a3b8; height: 100%; transition: width 0.24s ease; }
+  .ec-legend {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    font-size: 11px; color: var(--text-sub); font-variant-numeric: tabular-nums;
+  }
+  .ec-legend-item { display: flex; flex-direction: column; gap: 1px; }
+  .ec-legend-lbl { display: flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--text-sub); }
+  .ec-legend-val { font-size: 12.5px; font-weight: 700; color: var(--text-main); white-space: nowrap; }
+  .ec-legend-pct { font-size: 10.5px; font-weight: 500; color: var(--text-muted); margin-left: 3px; }
   .bat-divider {
     display: flex; align-items: center; gap: 8px; margin: 2px 0 9px;
     font-size: 11px; color: var(--text-muted); letter-spacing: 0.4px;
@@ -470,6 +487,30 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div><div class="metric-lbl">最高速度</div><div id="dtMaxSpd" class="metric-val">-- km/h</div></div>
           <div><div class="metric-lbl">消耗电量</div><div id="dtSocUsed" class="metric-val">--</div></div>
           <div><div class="metric-lbl">轨迹点</div><div id="dtPts" class="metric-val">--</div></div>
+        </div>
+
+        <!-- 原厂三项分路能耗构成（行车 / 空调 / 其他 度电与占比条） -->
+        <div id="dtEcSection" class="ec-section hidden">
+          <div class="bat-divider"><span>能耗构成</span></div>
+          <div class="ec-bar-track">
+            <div id="dtEcSegDrive" class="ec-seg-drive" style="width:70%;"></div>
+            <div id="dtEcSegAc" class="ec-seg-ac" style="width:15%;"></div>
+            <div id="dtEcSegOther" class="ec-seg-other" style="width:15%;"></div>
+          </div>
+          <div class="ec-legend">
+            <div class="ec-legend-item">
+              <span class="ec-legend-lbl"><i class="spark-dot" style="background:#00c853;"></i>行车</span>
+              <div class="ec-legend-val"><span id="dtEcDriveVal">--</span><span id="dtEcDrivePct" class="ec-legend-pct"></span></div>
+            </div>
+            <div class="ec-legend-item">
+              <span class="ec-legend-lbl"><i class="spark-dot" style="background:#f59e0b;"></i>空调</span>
+              <div class="ec-legend-val"><span id="dtEcAcVal">--</span><span id="dtEcAcPct" class="ec-legend-pct"></span></div>
+            </div>
+            <div class="ec-legend-item">
+              <span class="ec-legend-lbl"><i class="spark-dot" style="background:#94a3b8;"></i>其他</span>
+              <div class="ec-legend-val"><span id="dtEcOtherVal">--</span><span id="dtEcOtherPct" class="ec-legend-pct"></span></div>
+            </div>
+          </div>
         </div>
 
         <!-- 电池与热管理统计 + 迷你趋势曲线 + 回放实时电驱读数（旧行程无采样数据时自动隐藏） -->
@@ -789,6 +830,36 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     return collected;
   }
 
+  let ecBackfillInFlight = false;
+
+  async function maybeBackfillMissingTripEc() {
+    if (ecBackfillInFlight || !allTrips.length) return;
+    const hasPending = allTrips.some(t =>
+      t.status === "completed" &&
+      t.driver_ec_kwh == null &&
+      t.ac_ec_kwh == null &&
+      t.other_ec_kwh == null &&
+      Number(t.ec_checked_count || 0) < 3 &&
+      Number(t.end_time_ms || 0) > Number(t.start_time_ms || 0)
+    );
+    if (!hasPending) return;
+    ecBackfillInFlight = true;
+    try {
+      const res = await apiFetch("./api/trips/backfill-ec", { method: "POST", json: { limit: 20 } });
+      if (res && Number(res.settled || 0) > 0) {
+        allTrips = await fetchAllTripsPaginated(2500);
+        applyFiltersAndRenderList();
+        if (selectedTripId) {
+          const cur = allTrips.find(t => t.id === selectedTripId);
+          if (cur) renderDetailCard(cur);
+        }
+      }
+    } catch (_e) {
+    } finally {
+      ecBackfillInFlight = false;
+    }
+  }
+
   async function reloadAllData(selectFirstIfNone) {
     try {
       const [st, tripsList, ch] = await Promise.all([
@@ -809,6 +880,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           const cur = allTrips.find(t => t.id === selectedTripId);
           if (cur) renderDetailCard(cur);
         }
+        maybeBackfillMissingTripEc();
       } else {
         selectedTripId = null;
         currentPoints = [];
@@ -1214,6 +1286,40 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     $("dtMaxSpd").textContent = maxSpd + " km/h";
     $("dtSocUsed").textContent = socTxt;
     $("dtPts").textContent = String(trip.point_count || currentPoints.length || 0);
+
+    const hasEc = trip.driver_ec_kwh != null || trip.ac_ec_kwh != null || trip.other_ec_kwh != null;
+    const ecSec = $("dtEcSection");
+    if (hasEc) {
+      const dKwh = Math.max(0, Number(trip.driver_ec_kwh) || 0);
+      const aKwh = Math.max(0, Number(trip.ac_ec_kwh) || 0);
+      const oKwh = Math.max(0, Number(trip.other_ec_kwh) || 0);
+      const sumKwh = dKwh + aKwh + oKwh;
+      $("dtEcDriveVal").textContent = dKwh.toFixed(1) + " kWh";
+      $("dtEcAcVal").textContent = aKwh.toFixed(1) + " kWh";
+      $("dtEcOtherVal").textContent = oKwh.toFixed(1) + " kWh";
+      if (sumKwh > 0.001) {
+        const dPct = Math.round((dKwh / sumKwh) * 100);
+        const aPct = Math.round((aKwh / sumKwh) * 100);
+        const oPct = Math.max(0, 100 - dPct - aPct);
+        $("dtEcDrivePct").textContent = dPct + "%";
+        $("dtEcAcPct").textContent = aPct + "%";
+        $("dtEcOtherPct").textContent = oPct + "%";
+        $("dtEcSegDrive").style.width = ((dKwh / sumKwh) * 100).toFixed(1) + "%";
+        $("dtEcSegAc").style.width = ((aKwh / sumKwh) * 100).toFixed(1) + "%";
+        $("dtEcSegOther").style.width = ((oKwh / sumKwh) * 100).toFixed(1) + "%";
+      } else {
+        $("dtEcDrivePct").textContent = "0%";
+        $("dtEcAcPct").textContent = "0%";
+        $("dtEcOtherPct").textContent = "0%";
+        $("dtEcSegDrive").style.width = "100%";
+        $("dtEcSegAc").style.width = "0%";
+        $("dtEcSegOther").style.width = "0%";
+      }
+      ecSec.classList.remove("hidden");
+    } else {
+      ecSec.classList.add("hidden");
+    }
+
     const maskedVin = (statusData && statusData.session && statusData.session.vin_masked) || maskVinLocal(trip.vin);
     $("dtVin").textContent = "车辆 " + maskedVin;
     $("detailCard").classList.remove("hidden");

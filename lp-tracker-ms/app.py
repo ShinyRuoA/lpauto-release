@@ -97,6 +97,11 @@ class TripLocationsUpdateRequest(BaseModel):
     items: List[Dict[str, Any]] = []
 
 
+class TripEcBackfillRequest(BaseModel):
+    vin: str = ""
+    limit: int = 20
+
+
 class VehicleProfileSyncRequest(BaseModel):
     vin: str = ""
     profile: Optional[Dict[str, Any]] = None
@@ -259,6 +264,21 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
         limit: int = Query(default=90, ge=1, le=120),
     ) -> Dict[str, Any]:
         return service.list_health_snapshots(vin=vin, limit=limit)
+
+    @app.get("/api/energy-composition", dependencies=[Depends(require_secret)])
+    def api_query_energy_composition(
+        begin_time: int = Query(..., ge=1),
+        end_time: int = Query(..., ge=1),
+        vin: Optional[str] = Query(default=None),
+    ) -> Dict[str, Any]:
+        try:
+            return service.query_energy_composition(begin_time=begin_time, end_time=end_time, vin=vin)
+        except (ValueError, LeapApiError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/trips/backfill-ec", dependencies=[Depends(require_secret)])
+    def api_backfill_trip_ec(req: TripEcBackfillRequest) -> Dict[str, Any]:
+        return service.backfill_trip_energy_composition(vin=req.vin or None, limit=req.limit)
 
     return app
 

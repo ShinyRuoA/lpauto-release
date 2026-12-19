@@ -1273,6 +1273,57 @@ class TripSegmentProcessor:
         )
 
 
+def backfill_pending_trip_energy(
+    client: LeapClient,
+    db: TrackerDatabase,
+    vin: str,
+    max_items: int = 5,
+    min_retry_gap_ms: int = 60_000,
+) -> Dict[str, int]:
+    """按秒级起止时间窗静默补齐已完结行程的原厂三项分路度电（driverEC / acEC / otherEC），查过永久落盘零重复请求。"""
+    clean_vin = (vin or "").strip()
+    if not clean_vin or not client.session.old_auth:
+        return {"checked": 0, "settled": 0}
+    pending = db.list_trips_pending_ec(
+        vin=clean_vin,
+        max_attempts=3,
+        min_retry_gap_ms=min_retry_gap_ms,
+        limit=max(1, min(int(max_items), 40)),
+    )
+    checked = 0
+    settled = 0
+    for row in pending:
+        tid = int(row["id"])
+        s_ms = int(row.get("start_time_ms") or 0)
+        e_ms = int(row.get("end_time_ms") or 0)
+        if s_ms <= 0 or e_ms <= s_ms:
+            db.save_trip_energy_composition(tid, None, None, None, settled=False)
+            checked += 1
+            continue
+        b_sec = max(1, s_ms // 1000)
+        e_sec = max(b_sec + 1, (e_ms + 999) // 1000)
+        try:
+            ec = client.query_energy_composition(begin_time=b_sec, end_time=e_sec, vin=clean_vin)
+        except Exception:
+            break
+        checked += 1
+        res_code = str(ec.get("result") if ec.get("result") is not None else (ec.get("code") or ""))
+        has_vals = (
+            ec.get("driver_ec") is not None
+            or ec.get("ac_ec") is not None
+            or ec.get("other_ec") is not None
+        )
+        if res_code in ("0", "200") and has_vals:
+            d_val = round(max(0.0, float(ec.get("driver_ec") or 0.0)), 2)
+            a_val = round(max(0.0, float(ec.get("ac_ec") or 0.0)), 2)
+            o_val = round(max(0.0, float(ec.get("other_ec") or 0.0)), 2)
+            db.save_trip_energy_composition(tid, d_val, a_val, o_val, settled=True)
+            settled += 1
+        elif res_code == "100":
+            db.save_trip_energy_composition(tid, None, None, None, settled=False)
+    return {"checked": checked, "settled": settled}
+
+
 class BackgroundTrackPoller:
     """后台守护轮询线程，负责按智能间隔采集零跑位置并写入 Neon 云库。"""
 
@@ -1379,6 +1430,11 @@ class BackgroundTrackPoller:
                 result = self.processor.process_sample(sample)
                 base_interval = int(result["next_interval_sec"])
                 action_name = str(result.get("action") or "")
+                if session.old_auth and (action_name == "trip_completed" or not result.get("is_driving")):
+                    try:
+                        backfill_pending_trip_energy(client, self.db, sample.vin, max_items=5)
+                    except Exception:
+                        pass
                 scheduled_interval = self._apply_schedule_jitter(base_interval, action_name)
                 result = {
                     **result,

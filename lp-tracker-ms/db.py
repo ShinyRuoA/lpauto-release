@@ -101,6 +101,13 @@ POSTGRES_DDL = [
         end_soc DOUBLE PRECISION,
         start_fuel_soc DOUBLE PRECISION,
         end_fuel_soc DOUBLE PRECISION,
+        start_location TEXT,
+        end_location TEXT,
+        driver_ec_kwh DOUBLE PRECISION,
+        ac_ec_kwh DOUBLE PRECISION,
+        other_ec_kwh DOUBLE PRECISION,
+        ec_checked_count INTEGER NOT NULL DEFAULT 0,
+        ec_checked_at_ms BIGINT NOT NULL DEFAULT 0,
         max_speed_kmh DOUBLE PRECISION NOT NULL DEFAULT 0,
         point_count INTEGER NOT NULL DEFAULT 0,
         created_at_ms BIGINT NOT NULL,
@@ -134,6 +141,11 @@ POSTGRES_DDL = [
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS end_fuel_soc DOUBLE PRECISION",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS start_location TEXT",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS end_location TEXT",
+    "ALTER TABLE trips ADD COLUMN IF NOT EXISTS driver_ec_kwh DOUBLE PRECISION",
+    "ALTER TABLE trips ADD COLUMN IF NOT EXISTS ac_ec_kwh DOUBLE PRECISION",
+    "ALTER TABLE trips ADD COLUMN IF NOT EXISTS other_ec_kwh DOUBLE PRECISION",
+    "ALTER TABLE trips ADD COLUMN IF NOT EXISTS ec_checked_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE trips ADD COLUMN IF NOT EXISTS ec_checked_at_ms BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS voltage_v DOUBLE PRECISION",
     "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS current_a DOUBLE PRECISION",
     "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS battery_temp_c DOUBLE PRECISION",
@@ -266,6 +278,11 @@ SQLITE_DDL = [
         end_fuel_soc REAL,
         start_location TEXT,
         end_location TEXT,
+        driver_ec_kwh REAL,
+        ac_ec_kwh REAL,
+        other_ec_kwh REAL,
+        ec_checked_count INTEGER NOT NULL DEFAULT 0,
+        ec_checked_at_ms INTEGER NOT NULL DEFAULT 0,
         max_speed_kmh REAL NOT NULL DEFAULT 0,
         point_count INTEGER NOT NULL DEFAULT 0,
         created_at_ms INTEGER NOT NULL,
@@ -414,6 +431,7 @@ class TrackerDatabase:
         self._active_trip_by_vin: Dict[str, Optional[Dict[str, Any]]] = {}
         self._last_point_by_trip_id: Dict[int, Optional[Dict[str, Any]]] = {}
         self._profile_cap_by_vin: Dict[str, Optional[float]] = {}
+        self._has_pending_ec_by_vin: Dict[str, bool] = {}
 
         if self.is_sqlite:
             sqlite_path = self.database_url[len("sqlite:///") :] if self.database_url.startswith("sqlite:///") else ":memory:"
@@ -570,6 +588,16 @@ class TrackerDatabase:
                     cur.execute("ALTER TABLE trips ADD COLUMN start_location TEXT")
                 if "end_location" not in cols:
                     cur.execute("ALTER TABLE trips ADD COLUMN end_location TEXT")
+                if "driver_ec_kwh" not in cols:
+                    cur.execute("ALTER TABLE trips ADD COLUMN driver_ec_kwh REAL")
+                if "ac_ec_kwh" not in cols:
+                    cur.execute("ALTER TABLE trips ADD COLUMN ac_ec_kwh REAL")
+                if "other_ec_kwh" not in cols:
+                    cur.execute("ALTER TABLE trips ADD COLUMN other_ec_kwh REAL")
+                if "ec_checked_count" not in cols:
+                    cur.execute("ALTER TABLE trips ADD COLUMN ec_checked_count INTEGER NOT NULL DEFAULT 0")
+                if "ec_checked_at_ms" not in cols:
+                    cur.execute("ALTER TABLE trips ADD COLUMN ec_checked_at_ms INTEGER NOT NULL DEFAULT 0")
                 cur.execute("PRAGMA table_info(charge_cycles)")
                 charge_cols = {row["name"] for row in cur.fetchall()}
                 if "energy_slices_json" not in charge_cols:
@@ -1389,6 +1417,7 @@ class TrackerDatabase:
         tid = int(trip_id)
         with self._lock:
             self._last_point_by_trip_id.pop(tid, None)
+            self._has_pending_ec_by_vin.clear()
             for k, v in list(self._active_trip_by_vin.items()):
                 if v is not None and int(v.get("id") or 0) == tid:
                     self._active_trip_by_vin.pop(k, None)
@@ -1506,6 +1535,108 @@ class TrackerDatabase:
             return rows
 
         return self._run_with_retry(_exec)
+
+    def list_trips_pending_ec(
+        self,
+        vin: str,
+        max_attempts: int = 3,
+        min_retry_gap_ms: int = 60_000,
+        limit: int = 6,
+    ) -> List[Dict[str, Any]]:
+        clean_vin = (vin or "").strip()
+        if not clean_vin:
+            return []
+        with self._lock:
+            if self._has_pending_ec_by_vin.get(clean_vin) is False:
+                return []
+
+        safe_limit = max(1, min(int(limit), 50))
+        safe_max_attempts = max(1, int(max_attempts))
+        ts_now = now_ms()
+
+        def _exec(conn: Any) -> List[Dict[str, Any]]:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql(
+                    """
+                    SELECT id, vin, start_time_ms, end_time_ms, distance_km, ec_checked_count, ec_checked_at_ms
+                    FROM trips
+                    WHERE vin = %s
+                      AND status = 'completed'
+                      AND driver_ec_kwh IS NULL
+                      AND ac_ec_kwh IS NULL
+                      AND other_ec_kwh IS NULL
+                      AND COALESCE(ec_checked_count, 0) < %s
+                      AND end_time_ms > start_time_ms
+                    ORDER BY start_time_ms DESC
+                    LIMIT %s
+                    """
+                ),
+                (clean_vin, safe_max_attempts, safe_limit),
+            )
+            fetched = [dict(r) for r in cur.fetchall()]
+            cur.close()
+            return fetched
+
+        all_pending = self._run_with_retry(_exec)
+        if not all_pending:
+            with self._lock:
+                self._has_pending_ec_by_vin[clean_vin] = False
+            return []
+
+        with self._lock:
+            self._has_pending_ec_by_vin[clean_vin] = True
+        return [
+            r
+            for r in all_pending
+            if ts_now - int(r.get("ec_checked_at_ms") or 0) >= max(0, int(min_retry_gap_ms))
+        ]
+
+    def save_trip_energy_composition(
+        self,
+        trip_id: int,
+        driver_ec_kwh: Optional[float],
+        ac_ec_kwh: Optional[float],
+        other_ec_kwh: Optional[float],
+        settled: bool,
+    ) -> None:
+        tid = int(trip_id)
+        ts_now = now_ms()
+
+        def _exec(conn: Any) -> None:
+            cur = conn.cursor()
+            if settled:
+                cur.execute(
+                    self._sql(
+                        """
+                        UPDATE trips SET
+                            driver_ec_kwh = %s,
+                            ac_ec_kwh = %s,
+                            other_ec_kwh = %s,
+                            ec_checked_count = 99,
+                            ec_checked_at_ms = %s,
+                            updated_at_ms = %s
+                        WHERE id = %s
+                        """
+                    ),
+                    (driver_ec_kwh, ac_ec_kwh, other_ec_kwh, ts_now, ts_now, tid),
+                )
+            else:
+                cur.execute(
+                    self._sql(
+                        """
+                        UPDATE trips SET
+                            ec_checked_count = COALESCE(ec_checked_count, 0) + 1,
+                            ec_checked_at_ms = %s
+                        WHERE id = %s
+                        """
+                    ),
+                    (ts_now, tid),
+                )
+            cur.close()
+
+        with self._write_lock:
+            self._run_with_retry(_exec)
 
     def query_tracks(
         self,

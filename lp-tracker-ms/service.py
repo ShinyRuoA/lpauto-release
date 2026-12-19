@@ -264,3 +264,40 @@ class TrackerService:
             return {"vin": "", "items": [], "count": 0}
         items = self.db.list_health_snapshots(vin=effective_vin, limit=limit)
         return {"vin": effective_vin, "items": items, "count": len(items)}
+
+    def query_energy_composition(
+        self,
+        begin_time: int,
+        end_time: int,
+        vin: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        with self.poller.operation_lock:
+            session = self.db.load_session()
+            if not session or not session.old_auth:
+                raise ValueError("服务端尚未导入有效零跑凭据")
+            client = self._build_client(session)
+            return client.query_energy_composition(begin_time=begin_time, end_time=end_time, vin=vin)
+
+    def backfill_trip_energy_composition(
+        self,
+        vin: Optional[str] = None,
+        limit: int = 20,
+    ) -> Dict[str, Any]:
+        from poller import backfill_pending_trip_energy
+
+        with self.poller.operation_lock:
+            session = self.db.load_session()
+            if not session or not session.old_auth:
+                return {"ok": True, "checked": 0, "settled": 0}
+            target_vin = (vin or session.selected_vin or "").strip()
+            if not target_vin:
+                return {"ok": True, "checked": 0, "settled": 0}
+            client = self._build_client(session)
+            stats = backfill_pending_trip_energy(
+                client=client,
+                db=self.db,
+                vin=target_vin,
+                max_items=max(1, min(int(limit), 40)),
+                min_retry_gap_ms=10_000,
+            )
+            return {"ok": True, **stats}
