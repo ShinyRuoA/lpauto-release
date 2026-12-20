@@ -12,8 +12,8 @@ from db import TrackerDatabase
 from leap_client import LeapClient, LeapSession
 from poller import BackgroundTrackPoller
 
-TRACKER_SERVICE_VERSION = "6.0.0"
-TRACKER_SERVICE_VERSION_CODE = 6_000_000
+TRACKER_SERVICE_VERSION = "6.0.1"
+TRACKER_SERVICE_VERSION_CODE = 6_000_001
 
 
 def verify_api_secret(provided: str, expected: str) -> bool:
