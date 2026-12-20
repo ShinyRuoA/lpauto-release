@@ -13,9 +13,15 @@ import html
 from pathlib import Path
 
 
-def render_dashboard_html(platform_badge: str = "Private Cloud") -> str:
+def render_dashboard_html(platform_badge: str = "Private Cloud", pre_authenticated: bool = False) -> str:
     safe_badge = html.escape((platform_badge or "Private Cloud").strip()[:32])
-    return _DASHBOARD_HTML_TEMPLATE.replace("__PLATFORM_BADGE__", safe_badge)
+    lock_attrs = ' style="display:none;"' if pre_authenticated else ""
+    shell_attrs = ' class="unlocked" data-preauthed="1"' if pre_authenticated else ""
+    return (
+        _DASHBOARD_HTML_TEMPLATE.replace("__PLATFORM_BADGE__", safe_badge)
+        .replace("__LOCK_OVERLAY_ATTRS__", lock_attrs)
+        .replace("__APP_SHELL_ATTRS__", shell_attrs)
+    )
 
 
 def render_deploy_guide_html() -> str:
@@ -534,7 +540,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 <body>
 
 <!-- 1. 首屏微晶密码门禁（未验证 API_SECRET 前页面零车辆与行程数据） -->
-<div id="lockOverlay">
+<div id="lockOverlay"__LOCK_OVERLAY_ATTRS__>
   <div class="lock-card">
     <div class="lock-title">
       <span class="lock-dot"></span>
@@ -556,7 +562,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 </div>
 
 <!-- 2. 解锁后主工作台 -->
-<div id="appShell">
+<div id="appShell"__APP_SHELL_ATTRS__>
   <header class="topbar">
     <div class="brand-left">
       <button id="menuBtn" class="menu-toggle" type="button" title="展开/收起行程列表">☰</button>
@@ -826,6 +832,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   const LIVE_GLIDE_MS = 1200;
 
   let apiSecret = "";
+  let cookieSessionActive = false;
+  let rememberSessionPref = true;
   let statusData = null;
   let liveVehicleData = null;
   let liveVehicleFocusPin = null;
@@ -874,13 +882,24 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   const ctx = canvas.getContext("2d", { alpha: false });
   let viewW = 1, viewH = 1, dpr = Math.min(window.devicePixelRatio || 1, 2.5);
 
+  function hasActiveAuth() {
+    return Boolean((apiSecret && apiSecret.length >= 8) || cookieSessionActive);
+  }
   function readSavedSecret() {
     try { return localStorage.getItem(STORAGE_KEY) || sessionStorage.getItem(STORAGE_KEY) || ""; }
     catch (_e) { return ""; }
   }
-  function saveSecret(sec, remember) {
+  function readRememberPref() {
     try {
-      if (remember) { localStorage.setItem(STORAGE_KEY, sec); }
+      if (localStorage.getItem(STORAGE_KEY)) return true;
+      if (sessionStorage.getItem(STORAGE_KEY)) return false;
+    } catch (_e) {}
+    return true;
+  }
+  function saveSecret(sec, remember) {
+    rememberSessionPref = !!remember;
+    try {
+      if (remember) { localStorage.setItem(STORAGE_KEY, sec); sessionStorage.removeItem(STORAGE_KEY); }
       else { localStorage.removeItem(STORAGE_KEY); sessionStorage.setItem(STORAGE_KEY, sec); }
     } catch (_e) {}
   }
@@ -889,8 +908,15 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   async function apiFetch(path, opts) {
-    const options = opts || {};
-    const headers = Object.assign({ "X-Tracker-Secret": apiSecret }, options.headers || {});
+    const options = Object.assign({ credentials: "same-origin" }, opts || {});
+    const baseHeaders = {
+      "X-Tracker-Requested-With": "LeapAutoWeb",
+      "X-Tracker-Remember": rememberSessionPref ? "1" : "0"
+    };
+    if (apiSecret) {
+      baseHeaders["X-Tracker-Secret"] = apiSecret;
+    }
+    const headers = Object.assign(baseHeaders, options.headers || {});
     if (options.json !== undefined) {
       headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(options.json);
@@ -903,13 +929,17 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       try { const j = await resp.json(); detail = j.detail || j.Message || detail; } catch (_e) {}
       const err = new Error(detail);
       err.authError = true;
+      err.invalidSecret = (resp.status === 401 || resp.status === 403);
+      err.rateLimited = (resp.status === 429);
       err.status = resp.status;
       throw err;
     }
     if (!resp.ok) {
       let msg = "请求失败 (HTTP " + resp.status + ")";
       try { const j = await resp.json(); msg = j.detail || msg; } catch (_e) {}
-      throw new Error(msg);
+      const err = new Error(msg);
+      err.status = resp.status;
+      throw err;
     }
     return resp.json();
   }
@@ -1181,8 +1211,52 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   // ==================== 解锁与数据加载 ====================
+  function enterWorkspaceImmediate() {
+    $("lockErr").textContent = "";
+    $("lockOverlay").style.display = "none";
+    $("appShell").classList.add("unlocked");
+    updateMapThemeBtn();
+    resizeCanvas();
+  }
+
+  function lockWorkspace(clearServerCookie) {
+    livePollGeneration++;
+    clearLivePollTimer();
+    cancelLiveGlide();
+    stopPlayback();
+    clearSavedSecret();
+    apiSecret = "";
+    cookieSessionActive = false;
+    if (clearServerCookie) {
+      fetch("./api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "X-Tracker-Requested-With": "LeapAutoWeb" }
+      }).catch(() => null);
+    }
+    statusData = null;
+    liveVehicleData = null;
+    liveVehicleFocusPin = null;
+    chargeData = null;
+    allTrips = [];
+    currentPoints = [];
+    selectedYear = "all";
+    yearDropdownOpen = false;
+    expandedMonths.clear();
+    transientCollapsedMonths.clear();
+    monthsSeeded = false;
+    trackCache.clear();
+    renderStorageTelemetry(null);
+    if ($("liveVehicleStats")) $("liveVehicleStats").style.display = "none";
+    $("secretField").value = "";
+    $("appShell").removeAttribute("data-preauthed");
+    $("appShell").classList.remove("unlocked");
+    $("lockOverlay").style.display = "flex";
+  }
+
   async function tryUnlock(secret, remember) {
     apiSecret = secret.trim();
+    rememberSessionPref = !!remember;
     if (apiSecret.length < 8) {
       $("lockErr").textContent = "管理密码长度至少 8 位";
       return;
@@ -1190,16 +1264,18 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     $("unlockBtn").disabled = true;
     $("lockErr").textContent = "";
     try {
-      statusData = await apiFetch("./api/status");
+      const loginRes = await apiFetch("./api/auth/login", {
+        method: "POST",
+        json: { remember: !!remember }
+      });
+      cookieSessionActive = true;
+      statusData = (loginRes && loginRes.status) ? loginRes.status : await apiFetch("./api/status");
       saveSecret(apiSecret, remember);
-      $("lockOverlay").style.display = "none";
-      $("appShell").classList.add("unlocked");
-      updateMapThemeBtn();
-      resizeCanvas();
+      enterWorkspaceImmediate();
       await reloadAllData(true);
     } catch (err) {
       $("lockErr").textContent = err.message || "解锁失败，请检查密码";
-      if (err.authError) clearSavedSecret();
+      if (err && err.invalidSecret) clearSavedSecret();
     } finally {
       $("unlockBtn").disabled = false;
     }
@@ -1225,29 +1301,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   $("btnLock").addEventListener("click", function() {
-    livePollGeneration++;
-    clearLivePollTimer();
-    cancelLiveGlide();
-    stopPlayback();
-    clearSavedSecret();
-    apiSecret = "";
-    statusData = null;
-    liveVehicleData = null;
-    liveVehicleFocusPin = null;
-    chargeData = null;
-    allTrips = [];
-    currentPoints = [];
-    selectedYear = "all";
-    yearDropdownOpen = false;
-    expandedMonths.clear();
-    transientCollapsedMonths.clear();
-    monthsSeeded = false;
-    trackCache.clear();
-    renderStorageTelemetry(null);
-    if ($("liveVehicleStats")) $("liveVehicleStats").style.display = "none";
-    $("secretField").value = "";
-    $("appShell").classList.remove("unlocked");
-    $("lockOverlay").style.display = "flex";
+    lockWorkspace(true);
   });
 
   async function fetchAllTripsPaginated(maxTotal) {
@@ -1319,6 +1373,10 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         apiFetch("./api/charge-ledger?limit=500").catch(() => null)
       ]);
       statusData = st;
+      cookieSessionActive = true;
+      if (!allTrips.length && $("mapToast").textContent.indexOf("重连") >= 0) {
+        $("mapToast").style.display = "none";
+      }
       if (st && st.live_vehicle !== undefined) {
         liveVehicleData = st.live_vehicle;
       }
@@ -1344,21 +1402,28 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       }
       scheduleNextLivePoll();
     } catch (err) {
-      if (err.authError) $("btnLock").click();
-      else scheduleNextLivePoll();
+      if (err && err.invalidSecret) {
+        lockWorkspace(true);
+      } else {
+        if (!allTrips.length) {
+          $("mapToast").textContent = "云端节点连接同步中，稍后自动恢复...";
+          $("mapToast").style.display = "block";
+        }
+        scheduleNextLivePoll(3000);
+      }
     }
   }
 
   function scheduleNextLivePoll(customDelayMs) {
     clearLivePollTimer();
-    if (!apiSecret || !$("appShell").classList.contains("unlocked") || document.hidden) return;
+    if (!hasActiveAuth() || !$("appShell").classList.contains("unlocked") || document.hidden) return;
     const waitMs = customDelayMs != null ? Math.max(500, Number(customDelayMs)) : resolveLivePollIntervalMs(allTrips);
     livePollTimer = window.setTimeout(pollLiveActiveTripTick, waitMs);
   }
 
   async function pollLiveActiveTripTick() {
     clearLivePollTimer();
-    if (!apiSecret || !$("appShell").classList.contains("unlocked") || document.hidden) return;
+    if (!hasActiveAuth() || !$("appShell").classList.contains("unlocked") || document.hidden) return;
     if (livePollInFlight) {
       scheduleNextLivePoll();
       return;
@@ -1368,8 +1433,14 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const prevActive = allTrips.find(t => t && t.status === "active") || null;
 
     try {
+      // 若此前因容器滚动重启首轮尚未加载全量数据，后台轮询恢复时自动补齐完整看板
+      if (!statusData) {
+        livePollInFlight = false;
+        await reloadAllData(true);
+        return;
+      }
       const tr = await apiFetch("./api/trips?limit=5");
-      if (gen !== livePollGeneration || !apiSecret) return;
+      if (gen !== livePollGeneration || !hasActiveAuth()) return;
       if (tr && tr.live_vehicle !== undefined) {
         liveVehicleData = tr.live_vehicle;
         if (statusData) statusData.live_vehicle = tr.live_vehicle;
@@ -1419,7 +1490,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (prevActive && !nowActive) {
         const settled = allTrips.find(t => t && t.id === prevActive.id) || null;
         const freshSt = await apiFetch("./api/status").catch(() => null);
-        if (gen !== livePollGeneration || !apiSecret) return;
+        if (gen !== livePollGeneration || !hasActiveAuth()) return;
         if (freshSt) {
           statusData = freshSt;
           if (freshSt.live_vehicle !== undefined) liveVehicleData = freshSt.live_vehicle;
@@ -1461,13 +1532,13 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         }
       }
     } catch (err) {
-      if (err && err.authError) {
-        $("btnLock").click();
+      if (err && err.invalidSecret) {
+        lockWorkspace(true);
         return;
       }
     } finally {
       livePollInFlight = false;
-      if (apiSecret && $("appShell").classList.contains("unlocked") && !document.hidden) {
+      if (hasActiveAuth() && $("appShell").classList.contains("unlocked") && !document.hidden) {
         scheduleNextLivePoll();
       }
     }
@@ -1476,7 +1547,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   document.addEventListener("visibilitychange", function() {
     if (document.hidden) {
       clearLivePollTimer();
-    } else if (apiSecret && $("appShell").classList.contains("unlocked")) {
+    } else if (hasActiveAuth() && $("appShell").classList.contains("unlocked")) {
       pollLiveActiveTripTick();
     }
   });
@@ -3756,11 +3827,17 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
   });
 
-  // 自动尝试本机已记住的解锁密钥
+  // 已登录会话（服务端签名 Cookie 或本机已保存密钥）刷新时 0ms 直进主工作台，彻底消除密码页闪现
+  const serverPreAuthed = $("appShell").getAttribute("data-preauthed") === "1";
   const saved = readSavedSecret();
-  if (saved && saved.length >= 8) {
-    $("secretField").value = saved;
-    tryUnlock(saved, true);
+  rememberSessionPref = readRememberPref();
+  if (serverPreAuthed || (saved && saved.length >= 8)) {
+    cookieSessionActive = serverPreAuthed;
+    if (saved && saved.length >= 8) {
+      apiSecret = saved;
+    }
+    enterWorkspaceImmediate();
+    reloadAllData(true);
   }
 })();
 </script>

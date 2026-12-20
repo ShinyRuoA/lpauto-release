@@ -22,14 +22,20 @@ from typing import Any, Dict, List, Optional, Tuple
 
 os.environ["GRADIO_SSR_MODE"] = "False"
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from db import TrackerDatabase, normalize_database_url
 from leap_client import LeapApiError
 from poller import BackgroundTrackPoller, PollerConfig
-from service import TRACKER_SERVICE_VERSION, TrackerService, extract_client_ip
+from service import (
+    TRACKER_SERVICE_VERSION,
+    WEB_AUTH_COOKIE_MAX_AGE_SEC,
+    WEB_AUTH_COOKIE_NAME,
+    TrackerService,
+    extract_client_ip,
+)
 from web_ui import render_dashboard_html, render_deploy_guide_html
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s")
@@ -107,6 +113,35 @@ class VehicleProfileSyncRequest(BaseModel):
     profile: Optional[Dict[str, Any]] = None
 
 
+class WebAuthLoginRequest(BaseModel):
+    remember: bool = True
+
+
+def _is_https_request(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    xfp = (request.headers.get("x-forwarded-proto") or "").lower()
+    if "https" in xfp:
+        return True
+    host_only = (request.headers.get("host") or "").lower().split(":")[0]
+    if host_only.endswith(".ms.show"):
+        return True
+    origin = (request.headers.get("origin") or "").lower()
+    referer = (request.headers.get("referer") or "").lower()
+    return origin.startswith("https://") or referer.startswith("https://")
+
+
+def _build_web_auth_set_cookie(token: str, remember: bool, is_https: bool) -> str:
+    if not token:
+        if is_https:
+            return f"{WEB_AUTH_COOKIE_NAME}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure; SameSite=None; Partitioned"
+        return f"{WEB_AUTH_COOKIE_NAME}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; SameSite=Lax"
+    age_part = f"Max-Age={WEB_AUTH_COOKIE_MAX_AGE_SEC}; " if remember else ""
+    if is_https:
+        return f"{WEB_AUTH_COOKIE_NAME}={token}; {age_part}Path=/; HttpOnly; Secure; SameSite=None; Partitioned"
+    return f"{WEB_AUTH_COOKIE_NAME}={token}; {age_part}Path=/; HttpOnly; SameSite=Lax"
+
+
 def build_fastapi_app(service: TrackerService) -> FastAPI:
     app = FastAPI(
         title="LeapAuto Private Cloud Tracker (ModelScope)",
@@ -131,7 +166,13 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
                 detail=f"Too many failed authentication attempts, retry after {retry_sec}s",
                 headers={"Retry-After": str(retry_sec)},
             )
-        if not service.check_secret(x_tracker_secret or ""):
+        hdr_secret = (x_tracker_secret or "").strip()
+        cookie_tok = (request.cookies.get(WEB_AUTH_COOKIE_NAME) or "").strip()
+        web_csrf_ok = (request.headers.get("x-tracker-requested-with") or "").strip() == "LeapAutoWeb"
+
+        authed_by_header = bool(hdr_secret) and service.check_secret(hdr_secret)
+        authed_by_cookie = (not hdr_secret) and bool(cookie_tok) and web_csrf_ok and service.check_web_session_token(cookie_tok)
+        if not (authed_by_header or authed_by_cookie):
             now_locked, wait_sec = service.rate_limiter.record_failure(client_key)
             if now_locked:
                 raise HTTPException(
@@ -145,11 +186,36 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
     no_cache_html_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
 
     @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
-    def web_dashboard() -> HTMLResponse:
+    def web_dashboard(request: Request) -> HTMLResponse:
+        cookie_tok = (request.cookies.get(WEB_AUTH_COOKIE_NAME) or "").strip()
+        pre_authed = bool(cookie_tok) and service.check_web_session_token(cookie_tok)
         return HTMLResponse(
-            content=render_dashboard_html("ModelScope Studio"),
+            content=render_dashboard_html("ModelScope Studio", pre_authenticated=pre_authed),
             headers=no_cache_html_headers,
         )
+
+    @app.post("/api/auth/login", dependencies=[Depends(require_secret)])
+    def api_web_auth_login(
+        request: Request,
+        response: Response,
+        req: Optional[WebAuthLoginRequest] = None,
+    ) -> Dict[str, Any]:
+        remember = True if req is None else bool(req.remember)
+        tok = service.issue_web_session_token()
+        if tok:
+            response.headers.append(
+                "set-cookie",
+                _build_web_auth_set_cookie(tok, remember=remember, is_https=_is_https_request(request)),
+            )
+        return {"ok": True, "status": service.get_status()}
+
+    @app.post("/api/auth/logout")
+    def api_web_auth_logout(request: Request, response: Response) -> Dict[str, Any]:
+        response.headers.append(
+            "set-cookie",
+            _build_web_auth_set_cookie("", remember=False, is_https=_is_https_request(request)),
+        )
+        return {"ok": True}
 
     @app.api_route("/guide", methods=["GET", "HEAD"], response_class=HTMLResponse)
     def web_deploy_guide() -> HTMLResponse:
@@ -167,7 +233,18 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
         }
 
     @app.get("/api/status", dependencies=[Depends(require_secret)])
-    def api_status() -> Dict[str, Any]:
+    def api_status(request: Request, response: Response) -> Dict[str, Any]:
+        # 存量已记住密码的浏览器首次刷新 /api/status 时自动平滑升级下发 HttpOnly + Partitioned 会话 Cookie
+        if (request.headers.get("x-tracker-requested-with") or "").strip() == "LeapAutoWeb":
+            existing_cookie = (request.cookies.get(WEB_AUTH_COOKIE_NAME) or "").strip()
+            if not (existing_cookie and service.check_web_session_token(existing_cookie)):
+                remember_hdr = (request.headers.get("x-tracker-remember") or "1").strip() != "0"
+                tok = service.issue_web_session_token()
+                if tok:
+                    response.headers.append(
+                        "set-cookie",
+                        _build_web_auth_set_cookie(tok, remember=remember_hdr, is_https=_is_https_request(request)),
+                    )
         return service.get_status()
 
     @app.get("/api/trips", dependencies=[Depends(require_secret)])

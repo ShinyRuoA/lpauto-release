@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import math
 import threading
@@ -12,8 +13,10 @@ from db import TrackerDatabase
 from leap_client import LeapClient, LeapSession
 from poller import BackgroundTrackPoller
 
-TRACKER_SERVICE_VERSION = "6.0.1"
-TRACKER_SERVICE_VERSION_CODE = 6_000_001
+TRACKER_SERVICE_VERSION = "6.0.2"
+TRACKER_SERVICE_VERSION_CODE = 6_000_002
+WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
+WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
 
 def verify_api_secret(provided: str, expected: str) -> bool:
@@ -22,6 +25,18 @@ def verify_api_secret(provided: str, expected: str) -> bool:
     if not provided:
         return False
     return hmac.compare_digest(provided.strip(), expected.strip())
+
+
+def derive_web_session_token(api_secret: str) -> str:
+    """从 API_SECRET 单向派生 Web 会话签名令牌（Cookie 不落明文密钥，修改 API_SECRET 自动全局失效）。"""
+    cleaned = (api_secret or "").strip()
+    if len(cleaned) < 8:
+        return ""
+    return hmac.new(
+        cleaned.encode("utf-8"),
+        b"leapauto-web-cookie-session-v1",
+        hashlib.sha256,
+    ).hexdigest()
 
 
 def extract_client_ip(xff_header: Optional[str], fallback_host: Optional[str] = "unknown") -> str:
@@ -133,6 +148,15 @@ class TrackerService:
 
     def check_secret(self, provided: Optional[str]) -> bool:
         return verify_api_secret(provided or "", self.api_secret)
+
+    def issue_web_session_token(self) -> str:
+        return derive_web_session_token(self.api_secret)
+
+    def check_web_session_token(self, token: Optional[str]) -> bool:
+        expected = self.issue_web_session_token()
+        if not expected or not token:
+            return False
+        return hmac.compare_digest(token.strip(), expected)
 
     def get_status(self) -> Dict[str, Any]:
         session = self.db.load_session()
