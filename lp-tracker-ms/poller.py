@@ -624,9 +624,16 @@ class TripSegmentProcessor:
                         dist_km = self._compute_distance_km(active_trip, last_pt, sample)
                         self.db.append_point(trip_id, sample, distance_km=dist_km)
                         point_recorded = True
+
+                if point_recorded:
+                    try:
+                        self.db.auto_inherit_known_trip_locations(vin=vin)
+                    except Exception:
+                        pass
             else:
                 assert trip_id is not None
                 last_pt = self.db.get_last_point(trip_id)
+                was_first_gps_point = last_pt is None
                 valid, dist_m = self._valid_for_trip(last_pt, sample)
                 if valid:
                     should_append = False
@@ -642,6 +649,11 @@ class TripSegmentProcessor:
                         self.db.append_point(trip_id, sample, distance_km=dist_km)
                         point_recorded = True
                         action = "point_recorded"
+                        if was_first_gps_point:
+                            try:
+                                self.db.auto_inherit_known_trip_locations(vin=vin)
+                            except Exception:
+                                pass
                     else:
                         action = "driving_dedup"
                 else:
@@ -727,6 +739,10 @@ class TripSegmentProcessor:
                         distance_km=final_dist,
                         end_fuel_soc=sample.fuel_soc,
                     )
+                    try:
+                        self.db.auto_inherit_known_trip_locations(vin=vin)
+                    except Exception:
+                        pass
                     self._gps_dist_by_trip_id.pop(trip_id, None)
                     self._parked_since_by_vin.pop(vin, None)
                     self._parked_end_ts_by_vin.pop(vin, None)
@@ -1420,6 +1436,7 @@ class BackgroundTrackPoller:
         self._last_boost_reason: str = ""
         self._geo_lock = threading.Lock()
         self._geo_cache: List[Tuple[float, float, str]] = []
+        self._amap_backfill_attempted: set[Tuple[int, str]] = set()
 
     @property
     def operation_lock(self) -> threading.Lock:
@@ -1500,11 +1517,13 @@ class BackgroundTrackPoller:
                 self._maybe_reverse_geocode_sample(sample, str(result.get("action") or ""), result.get("trip_id"))
                 base_interval = int(result["next_interval_sec"])
                 action_name = str(result.get("action") or "")
-                if session.old_auth and (action_name == "trip_completed" or not result.get("is_driving")):
-                    try:
-                        backfill_pending_trip_energy(client, self.db, sample.vin, max_items=5)
-                    except Exception:
-                        pass
+                if action_name == "trip_completed" or not result.get("is_driving"):
+                    self._backfill_unnamed_trips_amap(sample.vin, max_trips=5)
+                    if session.old_auth:
+                        try:
+                            backfill_pending_trip_energy(client, self.db, sample.vin, max_items=5)
+                        except Exception:
+                            pass
                 scheduled_interval = self._apply_schedule_jitter(base_interval, action_name)
                 result = {
                     **result,
@@ -1581,7 +1600,79 @@ class BackgroundTrackPoller:
         self.processor.clear_samples()
         with self._geo_lock:
             self._geo_cache.clear()
+            self._amap_backfill_attempted.clear()
         self.last_result = {}
+
+    def _query_amap_short_poi(self, amap_key: str, lat: float, lon: float) -> Optional[str]:
+        cached = self._lookup_cached_poi(lat, lon, radius_km=0.08)
+        if cached:
+            return cached
+        try:
+            resp = self._http_session.get(
+                "https://restapi.amap.com/v3/geocode/regeo",
+                params={
+                    "key": amap_key,
+                    "location": f"{lon:.6f},{lat:.6f}",
+                    "extensions": "all",
+                },
+                timeout=3.2,
+            )
+            if resp.status_code != 200:
+                return None
+            body = resp.json()
+            if str(body.get("status") or "") != "1":
+                return None
+            regeo = body.get("regeocode")
+            if not isinstance(regeo, dict):
+                return None
+            short_name = _extract_short_amap_poi(regeo)
+            if not short_name:
+                return None
+            with self._geo_lock:
+                self._geo_cache.append((lat, lon, short_name))
+                if len(self._geo_cache) > 128:
+                    self._geo_cache = self._geo_cache[-128:]
+            return short_name
+        except Exception:
+            return None
+
+    def _backfill_unnamed_trips_amap(self, vin: str, max_trips: int = 5) -> None:
+        """若配置了 AMAP_WEB_KEY，驻车空闲期自动补齐近期尚未命名的全新陌生地点行程（每端点仅尝试一次，零重复消耗）。"""
+        amap_key = os.getenv("AMAP_WEB_KEY", "").strip()
+        if not amap_key or not vin:
+            return
+        try:
+            self.db.auto_inherit_known_trip_locations(vin=vin)
+            recent = self.db.list_trips(vin=vin, limit=max(10, max_trips * 4))
+        except Exception:
+            return
+        patches: List[Dict[str, Any]] = []
+        handled = 0
+        for row in recent:
+            if handled >= max_trips:
+                break
+            tid = int(row.get("id") or 0)
+            if tid <= 0:
+                continue
+            s_patch: Optional[str] = None
+            e_patch: Optional[str] = None
+            if not str(row.get("start_location") or "").strip() and row.get("start_lat") is not None and row.get("start_lon") is not None:
+                if (tid, "s") not in self._amap_backfill_attempted:
+                    self._amap_backfill_attempted.add((tid, "s"))
+                    s_patch = self._query_amap_short_poi(amap_key, float(row["start_lat"]), float(row["start_lon"]))
+                    handled += 1
+            if str(row.get("status") or "") == "completed" and not str(row.get("end_location") or "").strip() and row.get("end_lat") is not None and row.get("end_lon") is not None:
+                if (tid, "e") not in self._amap_backfill_attempted:
+                    self._amap_backfill_attempted.add((tid, "e"))
+                    e_patch = self._query_amap_short_poi(amap_key, float(row["end_lat"]), float(row["end_lon"]))
+                    handled += 1
+            if s_patch or e_patch:
+                patches.append({"trip_id": tid, "start_location": s_patch, "end_location": e_patch, "overwrite": False})
+        if patches:
+            try:
+                self.db.update_trip_locations(vin, patches)
+            except Exception:
+                pass
 
     def _lookup_cached_poi(self, lat: float, lon: float, radius_km: float = 0.08) -> Optional[str]:
         with self._geo_lock:

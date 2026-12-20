@@ -1132,9 +1132,51 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const hasActive = Array.isArray(trips) && trips.some(t => t && t.status === "active");
     return hasActive ? LIVE_ACTIVE_POLL_MS : LIVE_IDLE_POLL_MS;
   }
-  function tripDisplayNames(t) {
-    const s = (t.start_location || "").trim() || (t.start_lat ? t.start_lat.toFixed(3) + "," + t.start_lon.toFixed(3) : "起点");
-    const e = (t.end_location || "").trim() || (t.end_lat ? t.end_lat.toFixed(3) + "," + t.end_lon.toFixed(3) : (t.status === "active" ? "行驶中" : "终点"));
+  function inferNearbyTripPoi(latVal, lonVal, knownTrips) {
+    if (!isValidTrackCoord({ lat: latVal, lon: lonVal })) return "";
+    const lat = Number(latVal), lon = Number(lonVal);
+    const pool = Array.isArray(knownTrips) ? knownTrips : allTrips;
+    let bestKm = Infinity;
+    let bestName = "";
+    for (const item of pool) {
+      if (!item) continue;
+      const eLoc = (item.end_location || "").trim();
+      if (eLoc && isValidTrackCoord({ lat: item.end_lat, lon: item.end_lon })) {
+        const d = geoDistanceKm(lat, lon, Number(item.end_lat), Number(item.end_lon));
+        if (d < bestKm) { bestKm = d; bestName = eLoc; }
+      }
+      const sLoc = (item.start_location || "").trim();
+      if (sLoc && isValidTrackCoord({ lat: item.start_lat, lon: item.start_lon })) {
+        const d = geoDistanceKm(lat, lon, Number(item.start_lat), Number(item.start_lon));
+        if (d < bestKm) { bestKm = d; bestName = sLoc; }
+      }
+    }
+    if (!bestName) return "";
+    if (bestKm <= 0.15) return bestName;
+    if (bestKm <= 1.20) return bestName + "附近";
+    return "";
+  }
+  function tripDisplayNames(t, knownTrips) {
+    const pool = Array.isArray(knownTrips) ? knownTrips : allTrips;
+    const rawS = (t && t.start_location ? String(t.start_location) : "").trim();
+    const rawE = (t && t.end_location ? String(t.end_location) : "").trim();
+    const hasStartCoord = t && isValidTrackCoord({ lat: t.start_lat, lon: t.start_lon });
+    const hasEndCoord = t && isValidTrackCoord({ lat: t.end_lat, lon: t.end_lon });
+
+    const s = rawS
+      || (hasStartCoord ? inferNearbyTripPoi(t.start_lat, t.start_lon, pool) : "")
+      || (hasStartCoord ? (Number(t.start_lat).toFixed(3) + "," + Number(t.start_lon).toFixed(3)) : "起点");
+
+    let e = rawE;
+    if (!e) {
+      if (t && t.status === "active") {
+        const liveInferred = hasEndCoord ? inferNearbyTripPoi(t.end_lat, t.end_lon, pool) : "";
+        e = (liveInferred && liveInferred !== s && liveInferred !== (s + "附近")) ? liveInferred : "行驶中";
+      } else {
+        e = (hasEndCoord ? inferNearbyTripPoi(t.end_lat, t.end_lon, pool) : "")
+          || (hasEndCoord ? (Number(t.end_lat).toFixed(3) + "," + Number(t.end_lon).toFixed(3)) : "终点");
+      }
+    }
     return { s, e };
   }
 

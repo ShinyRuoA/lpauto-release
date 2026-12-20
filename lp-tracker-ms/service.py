@@ -124,6 +124,7 @@ class TrackerService:
         self.api_secret = api_secret.strip()
         self._client_factory = client_factory
         self.rate_limiter = rate_limiter or AuthRateLimiter()
+        self._inherit_checked_keys: set[Tuple[int, str]] = set()
 
     def _build_client(self, session: LeapSession) -> LeapClient:
         if self._client_factory is not None:
@@ -159,6 +160,7 @@ class TrackerService:
         with self.poller.operation_lock:
             self.db.clear_session()
             self.poller.clear_live_cache()
+            self._inherit_checked_keys.clear()
             return {"ok": True, "message": "已清空云端零跑会话凭据"}
 
     def list_trips(
@@ -172,6 +174,28 @@ class TrackerService:
             session = self.db.load_session()
             effective_vin = session.selected_vin if session else ""
         trips = self.db.list_trips(vin=effective_vin or None, limit=limit, before_start_ms=before_start_ms)
+        if before_start_ms is None and trips:
+            needs_inherit = False
+            pending_keys: List[Tuple[int, str]] = []
+            for row in trips:
+                tid = int(row.get("id") or 0)
+                st = str(row.get("status") or "")
+                miss_s = (not str(row.get("start_location") or "").strip()) and row.get("start_lat") is not None and row.get("start_lon") is not None
+                miss_e = (st == "completed") and (not str(row.get("end_location") or "").strip()) and row.get("end_lat") is not None and row.get("end_lon") is not None
+                if tid > 0 and (miss_s or miss_e):
+                    key = (tid, f"{st}:{int(miss_s)}:{int(miss_e)}")
+                    if key not in self._inherit_checked_keys:
+                        needs_inherit = True
+                        pending_keys.append(key)
+            if needs_inherit:
+                if len(self._inherit_checked_keys) > 512:
+                    self._inherit_checked_keys.clear()
+                self._inherit_checked_keys.update(pending_keys)
+                try:
+                    if self.db.auto_inherit_known_trip_locations(vin=effective_vin or None) > 0:
+                        trips = self.db.list_trips(vin=effective_vin or None, limit=limit, before_start_ms=before_start_ms)
+                except Exception:
+                    pass
         return {
             "trips": trips,
             "count": len(trips),
@@ -244,6 +268,8 @@ class TrackerService:
     def update_trip_locations(self, vin: Optional[str] = None, items: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         effective_vin = self._resolve_vin(vin)
         updated = self.db.update_trip_locations(vin=effective_vin, items=items or [])
+        if updated > 0:
+            self._inherit_checked_keys.clear()
         return {"ok": True, "updated": updated}
 
     def get_vehicle_profile(self, vin: Optional[str] = None) -> Dict[str, Any]:

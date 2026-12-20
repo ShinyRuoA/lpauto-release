@@ -22,7 +22,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from leap_client import LeapSession, TelemetrySample, now_ms
+from leap_client import LeapSession, TelemetrySample, haversine_km, now_ms
 
 try:
     import psycopg
@@ -2774,6 +2774,163 @@ class TrackerDatabase:
                                 patched["end_location"] = e_loc
                             self._active_trip_by_vin[clean_vin] = patched
         return updated
+
+    def auto_inherit_known_trip_locations(
+        self,
+        vin: Optional[str] = None,
+        radius_km: float = 0.15,
+    ) -> int:
+        """从历史已有中文地名的行程锚点中就近（默认 150 米内）自动继承回填缺失地名：
+        - start_location：active 与 completed 行程均可回填；
+        - end_location：仅 completed 完结行程回填，严禁在行车途中提前写死终点。
+        """
+        clean_vin = (vin or "").strip()
+        safe_radius = max(0.03, min(float(radius_km), 0.50))
+
+        def _valid_coord(lat_v: Any, lon_v: Any) -> Optional[Tuple[float, float]]:
+            if lat_v is None or lon_v is None or isinstance(lat_v, bool) or isinstance(lon_v, bool):
+                return None
+            try:
+                lat_f = float(lat_v)
+                lon_f = float(lon_v)
+            except (TypeError, ValueError):
+                return None
+            if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0):
+                return None
+            if lat_f == 0.0 and lon_f == 0.0:
+                return None
+            return lat_f, lon_f
+
+        def _query_anchors_and_targets(conn: Any) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+            cur = conn.cursor()
+            if clean_vin:
+                cur.execute(
+                    self._sql(
+                        """
+                        SELECT id, start_lat, start_lon, start_location, end_lat, end_lon, end_location
+                        FROM trips
+                        WHERE vin = %s
+                          AND ((start_location IS NOT NULL AND start_location != '')
+                            OR (end_location IS NOT NULL AND end_location != ''))
+                        ORDER BY start_time_ms DESC
+                        LIMIT 1000
+                        """
+                    ),
+                    (clean_vin,),
+                )
+                named_rows = [dict(r) for r in cur.fetchall()]
+                cur.execute(
+                    self._sql(
+                        """
+                        SELECT id, vin, status, distance_km, point_count, start_lat, start_lon, start_location, end_lat, end_lon, end_location
+                        FROM trips
+                        WHERE vin = %s
+                          AND (
+                              ((start_location IS NULL OR start_location = '') AND start_lat IS NOT NULL AND start_lon IS NOT NULL)
+                              OR (status = 'completed' AND (end_location IS NULL OR end_location = '') AND end_lat IS NOT NULL AND end_lon IS NOT NULL)
+                          )
+                        ORDER BY start_time_ms DESC
+                        LIMIT 200
+                        """
+                    ),
+                    (clean_vin,),
+                )
+                target_rows = [dict(r) for r in cur.fetchall()]
+            else:
+                cur.execute(
+                    """
+                    SELECT id, start_lat, start_lon, start_location, end_lat, end_lon, end_location
+                    FROM trips
+                    WHERE (start_location IS NOT NULL AND start_location != '')
+                       OR (end_location IS NOT NULL AND end_location != '')
+                    ORDER BY start_time_ms DESC
+                    LIMIT 1000
+                    """
+                )
+                named_rows = [dict(r) for r in cur.fetchall()]
+                cur.execute(
+                    """
+                    SELECT id, vin, status, distance_km, point_count, start_lat, start_lon, start_location, end_lat, end_lon, end_location
+                    FROM trips
+                    WHERE ((start_location IS NULL OR start_location = '') AND start_lat IS NOT NULL AND start_lon IS NOT NULL)
+                       OR (status = 'completed' AND (end_location IS NULL OR end_location = '') AND end_lat IS NOT NULL AND end_lon IS NOT NULL)
+                    ORDER BY start_time_ms DESC
+                    LIMIT 200
+                    """
+                )
+                target_rows = [dict(r) for r in cur.fetchall()]
+            cur.close()
+            return named_rows, target_rows
+
+        named_rows, target_rows = self._run_with_retry(_query_anchors_and_targets)
+        if not named_rows or not target_rows:
+            return 0
+
+        anchors: List[Tuple[int, float, float, str]] = []
+        for r in named_rows:
+            rid = int(r.get("id") or 0)
+            s_name = str(r.get("start_location") or "").strip()
+            e_name = str(r.get("end_location") or "").strip()
+            sc = _valid_coord(r.get("start_lat"), r.get("start_lon"))
+            ec = _valid_coord(r.get("end_lat"), r.get("end_lon"))
+            if s_name and sc is not None:
+                anchors.append((rid, sc[0], sc[1], s_name))
+            if e_name and ec is not None:
+                # 若起终点名称不同但 end_lat/end_lon 与起点重合（<30m，如进隧道丢 GPS 或 0 点桩记录），不将该终点名绑定在起点坐标上
+                same_spot_diff_name = (
+                    bool(s_name)
+                    and s_name != e_name
+                    and sc is not None
+                    and haversine_km(sc[0], sc[1], ec[0], ec[1]) < 0.03
+                )
+                if not same_spot_diff_name:
+                    anchors.append((rid, ec[0], ec[1], e_name))
+        if not anchors:
+            return 0
+
+        def _nearest_name(lat_f: float, lon_f: float, target_tid: int, allow_self: bool) -> Optional[str]:
+            best_d = safe_radius + 1.0
+            best_n: Optional[str] = None
+            for a_tid, a_lat, a_lon, a_name in anchors:
+                if a_tid == target_tid and not allow_self:
+                    continue
+                d = haversine_km(lat_f, lon_f, a_lat, a_lon)
+                if d <= safe_radius and d < best_d:
+                    best_d = d
+                    best_n = a_name
+            return best_n
+
+        patches_by_vin: Dict[str, List[Dict[str, Any]]] = {}
+        for t in target_rows:
+            tid = int(t.get("id") or 0)
+            if tid <= 0:
+                continue
+            allow_self = int(t.get("point_count") or 0) >= 2 or float(t.get("distance_km") or 0.0) >= 0.1
+            s_patch: Optional[str] = None
+            e_patch: Optional[str] = None
+            if not str(t.get("start_location") or "").strip():
+                sc = _valid_coord(t.get("start_lat"), t.get("start_lon"))
+                if sc is not None:
+                    s_patch = _nearest_name(sc[0], sc[1], tid, allow_self)
+            if str(t.get("status") or "") == "completed" and not str(t.get("end_location") or "").strip():
+                ec = _valid_coord(t.get("end_lat"), t.get("end_lon"))
+                if ec is not None:
+                    e_patch = _nearest_name(ec[0], ec[1], tid, allow_self)
+            if s_patch or e_patch:
+                row_vin = str(t.get("vin") or clean_vin).strip()
+                patches_by_vin.setdefault(row_vin, []).append(
+                    {
+                        "trip_id": tid,
+                        "start_location": s_patch,
+                        "end_location": e_patch,
+                        "overwrite": False,
+                    }
+                )
+
+        total_updated = 0
+        for row_vin, items in patches_by_vin.items():
+            total_updated += self.update_trip_locations(row_vin, items)
+        return total_updated
 
     @classmethod
     def _sanitize_vehicle_profile(cls, raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
