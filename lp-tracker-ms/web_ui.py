@@ -769,6 +769,9 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   const STORAGE_KEY = "leapauto_tracker_secret_v1";
   const THEME_KEY = "leapauto_web_map_dark_v1";
+  const LIVE_ACTIVE_POLL_MS = 5000;
+  const LIVE_IDLE_POLL_MS = 30000;
+  const LIVE_GLIDE_MS = 1200;
 
   let apiSecret = "";
   let statusData = null;
@@ -784,6 +787,10 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   const transientCollapsedMonths = new Set();
   let monthsSeeded = false;
   let searchQuery = "";
+  let livePollTimer = 0;
+  let livePollInFlight = false;
+  let livePollGeneration = 0;
+  let liveGlideRafId = 0;
 
   // 地图与回放状态
   let mapDark = false;
@@ -1008,9 +1015,67 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const e = fmtSoc(endSoc);
     return (s !== null && e !== null) ? (s + "% → " + e + "%") : "--";
   }
-  function tripDurationMin(t) {
-    const ms = Math.max(0, (t.end_time_ms || t.start_time_ms) - t.start_time_ms);
+  function tripEffectiveEndMs(t, nowEpochMs) {
+    if (!t) return 0;
+    const baseEnd = Number(t.end_time_ms) || Number(t.start_time_ms) || 0;
+    if (t.status === "active") {
+      const nowVal = nowEpochMs != null ? Number(nowEpochMs) : Date.now();
+      if (isFinite(nowVal) && nowVal > baseEnd && (nowVal - baseEnd) <= 10 * 60 * 1000) {
+        return nowVal;
+      }
+    }
+    return baseEnd;
+  }
+  function tripDurationMin(t, nowEpochMs) {
+    const endMs = tripEffectiveEndMs(t, nowEpochMs);
+    const ms = Math.max(0, endMs - (Number(t && t.start_time_ms) || 0));
     return Math.max(1, Math.round(ms / 60000));
+  }
+  function shouldGlideLiveUpdate(isActiveTrip, isPlaying, isGliding, currentProg, oldMaxIdx) {
+    if (!isActiveTrip || isPlaying) return false;
+    if (isGliding || oldMaxIdx <= 0) return true;
+    return currentProg >= oldMaxIdx - 0.25;
+  }
+  function mergeUpdatedTripsList(existingTrips, incomingTopTrips) {
+    const baseArr = Array.isArray(existingTrips) ? existingTrips : [];
+    if (!Array.isArray(incomingTopTrips) || !incomingTopTrips.length) return baseArr.slice();
+    const byId = new Map();
+    for (const t of baseArr) {
+      if (t && t.id != null) byId.set(t.id, t);
+    }
+    for (const inc of incomingTopTrips) {
+      if (!inc || inc.id == null) continue;
+      const prev = byId.get(inc.id);
+      if (prev) {
+        byId.set(inc.id, Object.assign({}, prev, inc, {
+          start_location: inc.start_location || prev.start_location,
+          end_location: inc.end_location || prev.end_location
+        }));
+      } else {
+        byId.set(inc.id, inc);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => (Number(b.start_time_ms) || 0) - (Number(a.start_time_ms) || 0));
+  }
+  function isValidTrackCoord(p) {
+    if (!p || p.lat == null || p.lon == null || p.lat === "" || p.lon === "") return false;
+    const lat = Number(p.lat);
+    const lon = Number(p.lon);
+    if (!isFinite(lat) || !isFinite(lon)) return false;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return false;
+    if (lat === 0 && lon === 0) return false;
+    return true;
+  }
+  function filterStrictlyNewTrackPoints(existingPts, fetchedPts) {
+    if (!Array.isArray(fetchedPts) || !fetchedPts.length) return [];
+    const validFetched = fetchedPts.filter(isValidTrackCoord);
+    if (!Array.isArray(existingPts) || !existingPts.length) return validFetched;
+    const lastTs = Number(existingPts[existingPts.length - 1].ts_ms) || 0;
+    return validFetched.filter(p => (Number(p.ts_ms) || 0) > lastTs);
+  }
+  function resolveLivePollIntervalMs(trips) {
+    const hasActive = Array.isArray(trips) && trips.some(t => t && t.status === "active");
+    return hasActive ? LIVE_ACTIVE_POLL_MS : LIVE_IDLE_POLL_MS;
   }
   function tripDisplayNames(t) {
     const s = (t.start_location || "").trim() || (t.start_lat ? t.start_lat.toFixed(3) + "," + t.start_lon.toFixed(3) : "起点");
@@ -1048,7 +1113,24 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     tryUnlock($("secretField").value, $("rememberChk").checked);
   });
 
+  function cancelLiveGlide() {
+    if (liveGlideRafId) {
+      cancelAnimationFrame(liveGlideRafId);
+      liveGlideRafId = 0;
+    }
+  }
+
+  function clearLivePollTimer() {
+    if (livePollTimer) {
+      clearTimeout(livePollTimer);
+      livePollTimer = 0;
+    }
+  }
+
   $("btnLock").addEventListener("click", function() {
+    livePollGeneration++;
+    clearLivePollTimer();
+    cancelLiveGlide();
     stopPlayback();
     clearSavedSecret();
     apiSecret = "";
@@ -1129,6 +1211,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   async function reloadAllData(selectFirstIfNone) {
+    livePollGeneration++;
     try {
       const [st, tripsList, ch] = await Promise.all([
         apiFetch("./api/status"),
@@ -1143,7 +1226,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (allTrips.length > 0) {
         const stillExists = selectedTripId && allTrips.some(t => t.id === selectedTripId);
         if (!stillExists && selectFirstIfNone) {
-          selectTrip(filteredTrips.length ? filteredTrips[0].id : allTrips[0].id);
+          await selectTrip(filteredTrips.length ? filteredTrips[0].id : allTrips[0].id);
         } else if (stillExists) {
           const cur = allTrips.find(t => t.id === selectedTripId);
           if (cur) renderDetailCard(cur);
@@ -1156,10 +1239,126 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         $("playbackDock").classList.add("hidden");
         renderMap();
       }
+      scheduleNextLivePoll();
     } catch (err) {
       if (err.authError) $("btnLock").click();
+      else scheduleNextLivePoll();
     }
   }
+
+  function scheduleNextLivePoll(customDelayMs) {
+    clearLivePollTimer();
+    if (!apiSecret || !$("appShell").classList.contains("unlocked") || document.hidden) return;
+    const waitMs = customDelayMs != null ? Math.max(500, Number(customDelayMs)) : resolveLivePollIntervalMs(allTrips);
+    livePollTimer = window.setTimeout(pollLiveActiveTripTick, waitMs);
+  }
+
+  async function pollLiveActiveTripTick() {
+    clearLivePollTimer();
+    if (!apiSecret || !$("appShell").classList.contains("unlocked") || document.hidden) return;
+    if (livePollInFlight) {
+      scheduleNextLivePoll();
+      return;
+    }
+    livePollInFlight = true;
+    const gen = livePollGeneration;
+    const prevActive = allTrips.find(t => t && t.status === "active") || null;
+
+    try {
+      const tr = await apiFetch("./api/trips?limit=5");
+      if (gen !== livePollGeneration || !apiSecret) return;
+      const topTrips = (tr && Array.isArray(tr.trips)) ? tr.trips : [];
+      if (topTrips.length > 0) {
+        allTrips = mergeUpdatedTripsList(allTrips, topTrips);
+      }
+      const nowActive = allTrips.find(t => t && t.status === "active") || null;
+
+      // 场景 1：网页开着期间车辆刚挂 D 挡新发车 -> 刷新列表并自动聚焦实时跟车
+      if (!prevActive && nowActive) {
+        if (nowActive.start_time_ms) {
+          expandedMonths.add(fmtMonthKey(nowActive.start_time_ms));
+        }
+        renderTopBar();
+        applyFiltersAndRenderList();
+        if (!playing) {
+          await selectTrip(nowActive.id);
+        }
+        return;
+      }
+
+      // 场景 2：正在存在活跃行程 -> 每 5 秒刷新侧边栏里程/时长/精准电量，若当前选中该行程则增量追点并 1.2s 平滑滑行
+      if (nowActive) {
+        renderTopBar();
+        applyFiltersAndRenderList();
+        if (selectedTripId === nowActive.id) {
+          currentTripIsLive = true;
+          renderDetailCard(nowActive);
+          const lastKnownTs = currentPoints.length ? (Number(currentPoints[currentPoints.length - 1].ts_ms) || 0) : 0;
+          let trackUrl = "./api/tracks?trip_id=" + encodeURIComponent(nowActive.id);
+          if (lastKnownTs > 0) trackUrl += "&after_ts_ms=" + encodeURIComponent(lastKnownTs);
+          const ptRes = await apiFetch(trackUrl);
+          if (gen !== livePollGeneration || selectedTripId !== nowActive.id) return;
+          const deltaPts = filterStrictlyNewTrackPoints(currentPoints, (ptRes && ptRes.points) || []);
+          if (deltaPts.length > 0) {
+            const oldMaxIdx = Math.max(0, currentPoints.length - 1);
+            const shouldGlide = shouldGlideLiveUpdate(true, playing, liveGlideRafId !== 0, progress, oldMaxIdx);
+            appendLiveTrackPoints(deltaPts, nowActive, shouldGlide);
+          }
+        }
+        return;
+      }
+
+      // 场景 3：刚才进行中的行程刚挂 P 挡下电结单 -> 无感补齐终点、原位补画红色「终」圆标、缓存轨迹并触发三项能耗回填
+      if (prevActive && !nowActive) {
+        const settled = allTrips.find(t => t && t.id === prevActive.id) || null;
+        const freshSt = await apiFetch("./api/status").catch(() => null);
+        if (gen !== livePollGeneration || !apiSecret) return;
+        if (freshSt) statusData = freshSt;
+        renderTopBar();
+        applyFiltersAndRenderList();
+
+        if (settled && selectedTripId === settled.id) {
+          const lastKnownTs = currentPoints.length ? (Number(currentPoints[currentPoints.length - 1].ts_ms) || 0) : 0;
+          let tailUrl = "./api/tracks?trip_id=" + encodeURIComponent(settled.id);
+          if (lastKnownTs > 0) tailUrl += "&after_ts_ms=" + encodeURIComponent(lastKnownTs);
+          const tailRes = await apiFetch(tailUrl).catch(() => null);
+          if (gen !== livePollGeneration || selectedTripId !== settled.id) return;
+          const tailDelta = filterStrictlyNewTrackPoints(currentPoints, (tailRes && tailRes.points) || []);
+          if (tailDelta.length > 0) {
+            const oldMaxIdx = Math.max(0, currentPoints.length - 1);
+            const shouldGlide = shouldGlideLiveUpdate(true, playing, liveGlideRafId !== 0, progress, oldMaxIdx);
+            appendLiveTrackPoints(tailDelta, settled, shouldGlide);
+          }
+          currentTripIsLive = false;
+          if (currentPoints.length > 0) {
+            trackCache.set(settled.id, currentPoints.slice());
+          }
+          renderDetailCard(settled);
+          updatePlaybackHud();
+          renderMap();
+        }
+        maybeBackfillMissingTripEc();
+      }
+    } catch (err) {
+      if (err && err.authError) {
+        $("btnLock").click();
+        return;
+      }
+    } finally {
+      livePollInFlight = false;
+      if (apiSecret && $("appShell").classList.contains("unlocked") && !document.hidden) {
+        scheduleNextLivePoll();
+      }
+    }
+  }
+
+  document.addEventListener("visibilitychange", function() {
+    if (document.hidden) {
+      clearLivePollTimer();
+    } else if (apiSecret && $("appShell").classList.contains("unlocked")) {
+      pollLiveActiveTripTick();
+    }
+  });
 
   const ELASTIC_VOLUME_THRESHOLD_BYTES = 100 * 1024 * 1024 * 1024 * 1024; // 100 TB 共享弹性云存储识别阈值
 
@@ -1397,9 +1596,12 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
             '<div class="yd-right">' + y.count.toLocaleString() + ' 趟 · ' + Math.round(y.km).toLocaleString() + ' km</div>' +
           '</div>';
       }
+      const prevYdScroll = dd.querySelector(".yd-scroll") ? dd.querySelector(".yd-scroll").scrollTop : 0;
       dd.innerHTML =
         '<div class="yd-title"><span>按年份筛选（共 ' + yearSummary.years.length + ' 年）</span><span>趟数 · 年度里程</span></div>' +
         '<div class="yd-scroll">' + itemsHtml + '</div>';
+      const nextYdScrollEl = dd.querySelector(".yd-scroll");
+      if (nextYdScrollEl && prevYdScroll > 0) nextYdScrollEl.scrollTop = prevYdScroll;
       dd.classList.toggle("open", yearDropdownOpen);
     }
 
@@ -1484,7 +1686,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           const isSel = t.id === selectedTripId;
           const isLive = t.status === "active";
           const dist = (Number(t.distance_km) || 0).toFixed(1);
-          const dur = tripDurationMin(t);
+          const dur = tripDurationMin(t, nowMs);
           const timeSpan = fmtHHMM(t.start_time_ms) + "–" + (isLive ? "今" : fmtHHMM(t.end_time_ms));
           const socSpan = fmtTripSocSpan(t.start_soc, t.end_soc);
           htmlParts.push(
@@ -1506,7 +1708,9 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         }
       }
     }
+    const prevScrollTop = container.scrollTop;
     container.innerHTML = htmlParts.join("");
+    if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
   }
 
   $("tripList").addEventListener("click", function(ev) {
@@ -1823,6 +2027,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   async function selectTrip(tripId) {
+    livePollGeneration++;
+    cancelLiveGlide();
     stopPlayback();
     selectedTripId = tripId;
     currentBatterySummary = null;
@@ -1842,27 +2048,37 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return;
     }
 
+    const reqGen = livePollGeneration;
     $("mapToast").textContent = "正在加载轨迹点...";
     $("mapToast").style.display = "block";
     try {
       const res = await apiFetch("./api/tracks?trip_id=" + encodeURIComponent(tripId));
+      if (reqGen !== livePollGeneration || selectedTripId !== tripId) return;
       const pts = (res && Array.isArray(res.points)) ? res.points : [];
       if (trip.status !== "active" && pts.length > 0) {
         trackCache.set(tripId, pts);
       }
       $("mapToast").style.display = pts.length ? "none" : "block";
-      if (!pts.length) $("mapToast").textContent = "该行程暂无轨迹坐标点";
+      if (!pts.length) $("mapToast").textContent = trip.status === "active" ? "车辆刚起步，等待首个 GPS 轨迹点..." : "该行程暂无轨迹坐标点";
       setTrackPoints(pts, trip);
+      if (trip.status === "active") {
+        followCar = true;
+        $("btnFollowCar").classList.add("active");
+      }
     } catch (err) {
-      $("mapToast").textContent = "加载轨迹失败：" + err.message;
+      if (reqGen === livePollGeneration) {
+        $("mapToast").textContent = "加载轨迹失败：" + err.message;
+      }
     }
   }
 
   function renderDetailCard(trip) {
     const names = tripDisplayNames(trip);
-    const durMin = tripDurationMin(trip);
+    const nowRefMs = Date.now();
+    const durMin = tripDurationMin(trip, nowRefMs);
     const dist = Number(trip.distance_km) || 0;
-    const durHours = Math.max(1 / 60, ((trip.end_time_ms || trip.start_time_ms) - trip.start_time_ms) / 3600000);
+    const effEndMs = tripEffectiveEndMs(trip, nowRefMs);
+    const durHours = Math.max(1 / 60, (effEndMs - trip.start_time_ms) / 3600000);
     const avgSpd = dist > 0 ? Math.round(dist / durHours) : 0;
     const maxSpd = Math.round(Number(trip.max_speed_kmh) || 0);
     let socTxt = "--";
@@ -2217,6 +2433,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   function setTrackPoints(pts, trip) {
+    cancelLiveGlide();
     currentPoints = pts;
     currentTripIsLive = !!(trip && trip.status === "active");
     BASE_X.length = 0; BASE_Y.length = 0; SEG_COLORS.length = 0;
@@ -2243,6 +2460,81 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       $("playbackDock").classList.add("hidden");
       renderMap();
     }
+  }
+
+  function appendLiveTrackPoints(deltaPts, trip, shouldGlide) {
+    if (!Array.isArray(deltaPts) || !deltaPts.length) return;
+    const cleanDelta = deltaPts.filter(isValidTrackCoord);
+    if (!cleanDelta.length) return;
+    if (!currentPoints.length) {
+      $("mapToast").style.display = "none";
+      setTrackPoints(cleanDelta, trip);
+      followCar = true;
+      $("btnFollowCar").classList.add("active");
+      return;
+    }
+
+    const prevProg = progress;
+    for (let i = 0; i < cleanDelta.length; i++) {
+      const p = cleanDelta[i];
+      const latNum = Number(p.lat);
+      const lonNum = Number(p.lon);
+      currentPoints.push(p);
+      BASE_X.push(lon2bx(lonNum));
+      BASE_Y.push(lat2by(latNum));
+      SEG_COLORS.push(speedColor(Number(p.speed_kmh) || 0));
+    }
+    rebuildSplineControls();
+    const totalSec = Math.max(1, ((currentPoints[currentPoints.length - 1].ts_ms || 0) - (currentPoints[0].ts_ms || 0)) / 1000);
+    basePtsPerSec = Math.max(0.08, (currentPoints.length - 1) / totalSec);
+    $("dtPts").textContent = String(currentPoints.length);
+    $("playbackDock").classList.remove("hidden");
+    updateBatterySectionForPoints(currentPoints);
+
+    const targetProg = currentPoints.length - 1;
+    if (!shouldGlide || playing || targetProg <= prevProg) {
+      updatePlaybackHud();
+      renderMap();
+      return;
+    }
+
+    cancelLiveGlide();
+    const startProg = prevProg;
+    const startPerf = performance.now();
+    function stepLiveGlide(nowPerf) {
+      const u = Math.min(1, Math.max(0, (nowPerf - startPerf) / LIVE_GLIDE_MS));
+      const eased = 1 - Math.pow(1 - u, 3);
+      progress = startProg + (targetProg - startProg) * eased;
+      const interp = interpolatePoint(progress);
+      if (interp) {
+        if (Math.hypot(interp.tx, interp.ty) > 1e-10) {
+          const targetAngle = Math.atan2(interp.ty, interp.tx);
+          if (!angleInitialized) {
+            curAngle = targetAngle;
+            angleInitialized = true;
+          } else {
+            curAngle += shortestAngleDiff(curAngle, targetAngle) * 0.22;
+          }
+        }
+        if (followCar) {
+          const targetLat = by2lat(interp.by);
+          const targetLon = bx2lon(interp.bx);
+          centerLat += (targetLat - centerLat) * 0.22;
+          centerLon += (targetLon - centerLon) * 0.22;
+        }
+      }
+      updatePlaybackHud();
+      renderMap();
+      if (u < 1) {
+        liveGlideRafId = requestAnimationFrame(stepLiveGlide);
+      } else {
+        progress = targetProg;
+        liveGlideRafId = 0;
+        updatePlaybackHud();
+        renderMap();
+      }
+    }
+    liveGlideRafId = requestAnimationFrame(stepLiveGlide);
   }
 
   function fitBounds() {
@@ -2591,7 +2883,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     $("timeCur").textContent = fmtMMSS((curTs - t0) / 1000);
     $("timeTotal").textContent = fmtMMSS((tEnd - t0) / 1000);
 
-    const isAtEnd = !playing && clamped >= currentPoints.length - 1;
+    const isAtEnd = !currentTripIsLive && !playing && clamped >= currentPoints.length - 1;
     const spd0 = Number(p0.speed_kmh) || 0;
     const spd1 = Number(p1.speed_kmh) || 0;
     const spd = isAtEnd ? 0 : Math.round(spd0 + (spd1 - spd0) * f);
@@ -2669,6 +2961,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   function stopPlayback() {
+    cancelLiveGlide();
     playing = false;
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
     updatePlaybackHud();
@@ -2676,6 +2969,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   function togglePlayback() {
     if (currentPoints.length < 2) return;
+    cancelLiveGlide();
     if (!playing && progress >= currentPoints.length - 1 - 0.01) {
       progress = 0;
       syncHeadingImmediate(0);
@@ -2699,6 +2993,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   $("dtInlinePlayBtn").addEventListener("click", togglePlayback);
 
   function applyManualScrub(nextProg) {
+    cancelLiveGlide();
     playing = false;
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
     progress = nextProg;
