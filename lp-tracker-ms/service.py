@@ -141,6 +141,7 @@ class TrackerService:
             "server_version_code": TRACKER_SERVICE_VERSION_CODE,
             "session": session.masked_summary() if session else LeapSession().masked_summary(),
             "poller": self.poller.status_snapshot(),
+            "live_vehicle": self.poller.live_vehicle_snapshot(vin),
             "storage": self.db.get_stats(vin=vin),
         }
 
@@ -157,6 +158,7 @@ class TrackerService:
     def clear_session(self) -> Dict[str, Any]:
         with self.poller.operation_lock:
             self.db.clear_session()
+            self.poller.clear_live_cache()
             return {"ok": True, "message": "已清空云端零跑会话凭据"}
 
     def list_trips(
@@ -170,7 +172,11 @@ class TrackerService:
             session = self.db.load_session()
             effective_vin = session.selected_vin if session else ""
         trips = self.db.list_trips(vin=effective_vin or None, limit=limit, before_start_ms=before_start_ms)
-        return {"trips": trips, "count": len(trips)}
+        return {
+            "trips": trips,
+            "count": len(trips),
+            "live_vehicle": self.poller.live_vehicle_snapshot(effective_vin or None),
+        }
 
     def delete_trip(self, trip_id: int) -> Dict[str, Any]:
         deleted = self.db.delete_trip(trip_id)

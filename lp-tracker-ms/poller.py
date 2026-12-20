@@ -201,6 +201,19 @@ class TripSegmentProcessor:
         self._resumed_vins: set[str] = set()
         self._boost_until_ms: int = 0
 
+    def latest_sample(self, vin: Optional[str] = None) -> Optional[TelemetrySample]:
+        clean = (vin or "").strip()
+        if clean:
+            return self._last_sample_by_vin.get(clean)
+        if len(self._last_sample_by_vin) == 1:
+            return next(iter(self._last_sample_by_vin.values()))
+        if self._last_sample_by_vin:
+            return max(self._last_sample_by_vin.values(), key=lambda s: s.received_at_ms or s.ts_ms)
+        return None
+
+    def clear_samples(self) -> None:
+        self._last_sample_by_vin.clear()
+
     def _ensure_runtime_watches_resumed(
         self,
         vin: str,
@@ -1336,6 +1349,48 @@ def backfill_pending_trip_energy(
     return {"checked": checked, "settled": settled}
 
 
+def _extract_short_amap_poi(regeo: Dict[str, Any]) -> str:
+    """对齐 VehicleLocationGeocoder.formatShortAddress：优先提取 AOI / 最近 POI / 小区 / 街道门牌短地名。"""
+    def _clean(val: Any) -> str:
+        if val is None or isinstance(val, (list, dict, bool)):
+            return ""
+        s = str(val).strip()
+        return "" if s in ("[]", "{}", "None") else s
+
+    aois = regeo.get("aois")
+    if isinstance(aois, list) and aois and isinstance(aois[0], dict):
+        aoi_name = _clean(aois[0].get("name"))
+        if aoi_name:
+            return aoi_name[:48]
+    pois = regeo.get("pois")
+    if isinstance(pois, list) and pois and isinstance(pois[0], dict):
+        poi_name = _clean(pois[0].get("name"))
+        if poi_name:
+            return poi_name[:48]
+    comp = regeo.get("addressComponent")
+    if isinstance(comp, dict):
+        nb = comp.get("neighborhood")
+        if isinstance(nb, dict):
+            nb_name = _clean(nb.get("name"))
+            if nb_name:
+                return nb_name[:48]
+        bd = comp.get("building")
+        if isinstance(bd, dict):
+            bd_name = _clean(bd.get("name"))
+            if bd_name:
+                return bd_name[:48]
+        sn = comp.get("streetNumber")
+        if isinstance(sn, dict):
+            st_txt = _clean(sn.get("street")) + _clean(sn.get("number"))
+            if st_txt:
+                return st_txt[:48]
+        dist_town = _clean(comp.get("district")) + _clean(comp.get("township"))
+        if dist_town:
+            return dist_town[:48]
+    fmt = _clean(regeo.get("formatted_address"))
+    return fmt[:48]
+
+
 class BackgroundTrackPoller:
     """后台守护轮询线程，负责按智能间隔采集零跑位置并写入 Neon 云库。"""
 
@@ -1363,6 +1418,8 @@ class BackgroundTrackPoller:
         self.consecutive_errors: int = 0
         self.next_interval_sec: int = self.config.parked_interval_sec
         self._last_boost_reason: str = ""
+        self._geo_lock = threading.Lock()
+        self._geo_cache: List[Tuple[float, float, str]] = []
 
     @property
     def operation_lock(self) -> threading.Lock:
@@ -1440,6 +1497,7 @@ class BackgroundTrackPoller:
             try:
                 sample = client.fetch_telemetry()
                 result = self.processor.process_sample(sample)
+                self._maybe_reverse_geocode_sample(sample, str(result.get("action") or ""), result.get("trip_id"))
                 base_interval = int(result["next_interval_sec"])
                 action_name = str(result.get("action") or "")
                 if session.old_auth and (action_name == "trip_completed" or not result.get("is_driving")):
@@ -1518,6 +1576,128 @@ class BackgroundTrackPoller:
         except Exception:
             pass
         self.db.close_idle_connections(max_idle_sec=0.0)
+
+    def clear_live_cache(self) -> None:
+        self.processor.clear_samples()
+        with self._geo_lock:
+            self._geo_cache.clear()
+        self.last_result = {}
+
+    def _lookup_cached_poi(self, lat: float, lon: float, radius_km: float = 0.08) -> Optional[str]:
+        with self._geo_lock:
+            for c_lat, c_lon, name in reversed(self._geo_cache):
+                if haversine_km(lat, lon, c_lat, c_lon) <= radius_km:
+                    return name
+        return None
+
+    def _maybe_reverse_geocode_sample(
+        self,
+        sample: TelemetrySample,
+        action_name: str,
+        trip_id: Optional[Any],
+    ) -> None:
+        """可选 AMAP_WEB_KEY 环境变量支持：仅在配置了 Key 且坐标跳出 80m 内存缓存时轻量解析短地名（默认不触发外网请求）。"""
+        amap_key = os.getenv("AMAP_WEB_KEY", "").strip()
+        if not amap_key or sample.lat is None or sample.lon is None:
+            return
+        cached = self._lookup_cached_poi(sample.lat, sample.lon, radius_km=0.08)
+        if cached:
+            if trip_id and action_name in ("trip_started", "trip_completed"):
+                field = "start_location" if action_name == "trip_started" else "end_location"
+                try:
+                    self.db.update_trip_locations(sample.vin, [{"trip_id": int(trip_id), field: cached, "overwrite": False}])
+                except Exception:
+                    pass
+            return
+        # 行车途中若非起点/终点，跳过中间点高频逆地理编码以节约用户配额；驻车或起终点时解析一次并缓存
+        if sample.is_driving and action_name not in ("trip_started", "trip_completed"):
+            return
+        try:
+            resp = self._http_session.get(
+                "https://restapi.amap.com/v3/geocode/regeo",
+                params={
+                    "key": amap_key,
+                    "location": f"{sample.lon:.6f},{sample.lat:.6f}",
+                    "extensions": "all",
+                },
+                timeout=3.2,
+            )
+            if resp.status_code != 200:
+                return
+            body = resp.json()
+            if str(body.get("status") or "") != "1":
+                return
+            regeo = body.get("regeocode")
+            if not isinstance(regeo, dict):
+                return
+            short_name = _extract_short_amap_poi(regeo)
+            if not short_name:
+                return
+            with self._geo_lock:
+                self._geo_cache.append((sample.lat, sample.lon, short_name))
+                if len(self._geo_cache) > 128:
+                    self._geo_cache = self._geo_cache[-128:]
+            if trip_id and action_name in ("trip_started", "trip_completed"):
+                field = "start_location" if action_name == "trip_started" else "end_location"
+                self.db.update_trip_locations(sample.vin, [{"trip_id": int(trip_id), field: short_name, "overwrite": False}])
+        except Exception:
+            pass
+
+    def live_vehicle_snapshot(self, vin: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """从内存最新采样快照构建实时车况摘要（0 数据库查询、0 零跑接口调用）。"""
+        sample = self.processor.latest_sample(vin)
+        if sample is None:
+            return None
+        loc_name: Optional[str] = None
+        if sample.lat is not None and sample.lon is not None:
+            loc_name = self._lookup_cached_poi(sample.lat, sample.lon, radius_km=0.12)
+        tires = (
+            sample.lf_pressure_kpa,
+            sample.rf_pressure_kpa,
+            sample.lr_pressure_kpa,
+            sample.rr_pressure_kpa,
+        )
+        tires_dict = (
+            {
+                "lf": sample.lf_pressure_kpa,
+                "rf": sample.rf_pressure_kpa,
+                "lr": sample.lr_pressure_kpa,
+                "rr": sample.rr_pressure_kpa,
+            }
+            if any(x is not None for x in tires)
+            else None
+        )
+        return {
+            "ts_ms": sample.ts_ms,
+            "received_at_ms": sample.received_at_ms,
+            "has_location": sample.lat is not None and sample.lon is not None,
+            "lat": round(sample.lat, 6) if sample.lat is not None else None,
+            "lon": round(sample.lon, 6) if sample.lon is not None else None,
+            "coord_system": sample.coord_system,
+            "location_name": loc_name,
+            "is_driving": bool(sample.is_driving),
+            "gear": sample.gear,
+            "speed_kmh": round(sample.speed_kmh, 1) if sample.speed_kmh is not None else None,
+            "mileage_km": round(sample.mileage_km, 1) if sample.mileage_km is not None else None,
+            "soc": round(sample.soc, 1) if sample.soc is not None else None,
+            "fuel_soc": round(sample.fuel_soc, 1) if sample.fuel_soc is not None else None,
+            "remaining_range_km": round(sample.remaining_range_km, 0) if sample.remaining_range_km is not None else None,
+            "fuel_range_km": round(sample.fuel_range_km, 0) if sample.fuel_range_km is not None else None,
+            "combined_range_km": round(sample.combined_range_km, 0) if sample.combined_range_km is not None else None,
+            "charge_state": sample.charge_state,
+            "is_fast_charge": sample.is_fast_charge,
+            "charging_power_kw": round(sample.charging_power_kw, 1) if sample.charging_power_kw is not None else None,
+            "charge_remain_min": sample.charge_remain_min,
+            "interior_temp_c": sample.interior_temp_c,
+            "ac_on": sample.ac_on,
+            "ac_target_temp_c": sample.ac_target_temp_c,
+            "min_battery_temp_c": sample.min_battery_temp_c,
+            "locked": sample.locked,
+            "sentry_mode": sample.sentry_mode,
+            "open_windows": list(sample.open_windows),
+            "open_doors": list(sample.open_doors),
+            "tires_kpa": tires_dict,
+        }
 
     def status_snapshot(self) -> Dict[str, Any]:
         return {

@@ -97,12 +97,12 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   /* 顶部总览栏 */
   .topbar {
-    height: 50px; flex-shrink: 0;
+    min-height: 50px; flex-shrink: 0;
     background: var(--bg-header); border-bottom: 1px solid var(--border-soft);
     display: flex; align-items: center; justify-content: space-between;
-    padding: 0 16px; gap: 12px; z-index: 30;
+    padding: 6px 16px; gap: 12px; z-index: 30;
   }
-  .brand-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; }
   .menu-toggle {
     display: none; background: var(--bg-inset); border: 1px solid var(--border-soft);
     border-radius: 8px; width: 32px; height: 32px; cursor: pointer; align-items: center; justify-content: center; font-size: 15px;
@@ -117,8 +117,38 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   .top-right { display: flex; align-items: center; gap: 14px; overflow-x: auto; scrollbar-width: none; }
   .top-right::-webkit-scrollbar { display: none; }
-  .top-stats { display: flex; align-items: center; gap: 13px; font-size: 12.5px; color: var(--text-sub); white-space: nowrap; }
+  .top-stats { display: flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--text-sub); white-space: nowrap; }
   .top-stats b { color: var(--text-main); font-weight: 700; margin-left: 3px; font-variant-numeric: tabular-nums; }
+  .top-live-group, .top-cum-group { display: inline-flex; align-items: center; gap: 12px; }
+  .top-stats-divider {
+    display: inline-block; width: 1px; height: 14px;
+    background: rgba(255, 255, 255, 0.14); flex-shrink: 0;
+  }
+  .stat-live-loc {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 3px 8px; border-radius: 7px;
+    background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border-soft);
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .stat-live-loc.clickable { cursor: pointer; }
+  .stat-live-loc.clickable:hover { background: rgba(255, 255, 255, 0.10); border-color: var(--border-strong); }
+  .stat-live-loc b {
+    max-width: 175px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom;
+  }
+  .stat-tone-charging b { color: #4ade80; }
+  .stat-tone-warn b { color: #fbbf24; }
+  .stat-tone-alert b { color: #f87171; }
+  .stat-tone-active b { color: #e2e8f0; }
+  .stat-guard-chip {
+    display: inline-flex; align-items: center;
+    padding: 2px 8px; border-radius: 6px;
+    background: rgba(255, 255, 255, 0.045); border: 1px solid var(--border-soft);
+  }
+  .stat-guard-chip b { margin-left: 0; font-weight: 600; font-size: 12px; }
+  .stat-guard-chip.good { background: rgba(0, 200, 83, 0.09); border-color: rgba(0, 200, 83, 0.28); }
+  .stat-guard-chip.good b { color: #4ade80; }
+  .stat-guard-chip.warn { background: rgba(245, 158, 11, 0.15); border-color: rgba(245, 158, 11, 0.48); }
+  .stat-guard-chip.warn b { color: #fbbf24; }
   .stat-storage-chip {
     padding: 3px 9px; border-radius: 7px;
     background: rgba(0, 200, 83, 0.10); border: 1px solid rgba(0, 200, 83, 0.34);
@@ -472,6 +502,19 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .import-box { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 8px; }
 
+  @media (max-width: 1580px) and (min-width: 821px) {
+    .topbar { flex-wrap: wrap; padding: 7px 16px; row-gap: 6px; }
+    .top-right { display: contents; }
+    .brand-left { order: 1; }
+    .top-actions { order: 2; margin-left: auto; }
+    .top-stats {
+      order: 3; width: 100%; padding-top: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      flex-wrap: wrap; row-gap: 5px; justify-content: space-between;
+    }
+    .stat-live-loc b { max-width: 240px; }
+  }
+
   @media (max-width: 820px) {
     .menu-toggle { display: flex; }
     .top-stats { display: none; }
@@ -523,11 +566,20 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
     <div class="top-right">
       <div class="top-stats">
-        <span>行程 <b id="statTrips">0</b></span>
-        <span>总里程 <b id="statTotalKm">0.0 km</b></span>
-        <span>本月 <b id="statMonthKm">0.0 km</b></span>
-        <span>充电 <b id="statCharge">-</b></span>
-        <span id="statStorageWrap" class="stat-storage-chip" style="display:none;" title="点击查看存储空间详情">存储 <b id="statStorage">-</b></span>
+        <div id="liveVehicleStats" class="top-live-group" style="display:none;">
+          <span id="statLocChip" class="stat-live-loc" title="车辆实时位置">📍 <b id="statLiveLoc">--</b></span>
+          <span id="statLiveSocWrap"><span id="statLiveSocLbl">电量</span> <b id="statLiveSoc">--</b></span>
+          <span id="statLiveTempWrap" style="display:none;">车内 <b id="statLiveTemp">--</b></span>
+          <span id="statLiveGuardWrap" class="stat-guard-chip" style="display:none;"><b id="statLiveGuard">--</b></span>
+          <i class="top-stats-divider" aria-hidden="true"></i>
+        </div>
+        <div class="top-cum-group">
+          <span>行程 <b id="statTrips">0 次</b></span>
+          <span>总里程 <b id="statTotalKm">0.0 km</b></span>
+          <span>本月 <b id="statMonthKm">0.0 km</b></span>
+          <span>充电 <b id="statCharge">-</b></span>
+          <span id="statStorageWrap" class="stat-storage-chip" style="display:none;" title="点击查看存储空间详情">存储 <b id="statStorage">-</b></span>
+        </div>
       </div>
       <div class="top-actions">
         <button id="btnChargeModal" class="pill-btn" type="button">充电记录</button>
@@ -775,6 +827,9 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   let apiSecret = "";
   let statusData = null;
+  let liveVehicleData = null;
+  let liveVehicleFocusPin = null;
+  let lastTopbarHeight = 0;
   let allTrips = [];
   let filteredTrips = [];
   let chargeData = null;
@@ -1135,6 +1190,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     clearSavedSecret();
     apiSecret = "";
     statusData = null;
+    liveVehicleData = null;
+    liveVehicleFocusPin = null;
     chargeData = null;
     allTrips = [];
     currentPoints = [];
@@ -1145,6 +1202,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     monthsSeeded = false;
     trackCache.clear();
     renderStorageTelemetry(null);
+    if ($("liveVehicleStats")) $("liveVehicleStats").style.display = "none";
     $("secretField").value = "";
     $("appShell").classList.remove("unlocked");
     $("lockOverlay").style.display = "flex";
@@ -1219,6 +1277,9 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         apiFetch("./api/charge-ledger?limit=500").catch(() => null)
       ]);
       statusData = st;
+      if (st && st.live_vehicle !== undefined) {
+        liveVehicleData = st.live_vehicle;
+      }
       allTrips = tripsList;
       chargeData = ch;
       renderTopBar();
@@ -1267,6 +1328,10 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     try {
       const tr = await apiFetch("./api/trips?limit=5");
       if (gen !== livePollGeneration || !apiSecret) return;
+      if (tr && tr.live_vehicle !== undefined) {
+        liveVehicleData = tr.live_vehicle;
+        if (statusData) statusData.live_vehicle = tr.live_vehicle;
+      }
       const topTrips = (tr && Array.isArray(tr.trips)) ? tr.trips : [];
       if (topTrips.length > 0) {
         allTrips = mergeUpdatedTripsList(allTrips, topTrips);
@@ -1313,7 +1378,10 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         const settled = allTrips.find(t => t && t.id === prevActive.id) || null;
         const freshSt = await apiFetch("./api/status").catch(() => null);
         if (gen !== livePollGeneration || !apiSecret) return;
-        if (freshSt) statusData = freshSt;
+        if (freshSt) {
+          statusData = freshSt;
+          if (freshSt.live_vehicle !== undefined) liveVehicleData = freshSt.live_vehicle;
+        }
         renderTopBar();
         applyFiltersAndRenderList();
 
@@ -1338,6 +1406,17 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           renderMap();
         }
         maybeBackfillMissingTripEc();
+        return;
+      }
+
+      // 场景 4：驻车/充电静默巡检态（30s）-> 自动刷新顶栏实时位置、当前电量/充电功率、车内温度与门锁安防状态
+      renderTopBar();
+      if (liveVehicleFocusPin) {
+        const info = formatLiveVehicleTelemetry(liveVehicleData, allTrips, Date.now());
+        if (info && info.hasCoords) {
+          liveVehicleFocusPin = { lat: info.targetLat, lon: info.targetLon, label: info.locText || "当前车辆位置" };
+          renderMap();
+        }
       }
     } catch (err) {
       if (err && err.authError) {
@@ -1523,6 +1602,319 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
   }
 
+  function geoDistanceKm(lat1, lon1, lat2, lon2) {
+    const r = 6371.0088;
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const p1 = toRad(lat1), p2 = toRad(lat2);
+    const dp = toRad(lat2 - lat1), dl = toRad(lon2 - lon1);
+    const a = Math.sin(dp / 2) * Math.sin(dp / 2) +
+      Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+    return 2 * r * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  }
+
+  function fmtSyncAgeShort(tsMs, nowEpochMs) {
+    const ts = Number(tsMs) || 0;
+    if (ts <= 0) return "";
+    const nowVal = nowEpochMs != null ? Number(nowEpochMs) : Date.now();
+    const diffSec = Math.max(0, Math.round((nowVal - ts) / 1000));
+    if (diffSec < 45) return "刚刚";
+    const diffMin = Math.round(diffSec / 60);
+    if (diffMin < 60) return diffMin + "分钟前";
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return diffHr + "小时前";
+    return Math.floor(diffHr / 24) + "天前";
+  }
+
+  function fmtCompactTemp(val) {
+    if (val == null || typeof val === "boolean") return "";
+    const n = Number(val);
+    if (!isFinite(n)) return "";
+    return (Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1)) + "°C";
+  }
+
+  function formatLiveVehicleTelemetry(liveVehicle, trips, nowEpochMs) {
+    const lv = (liveVehicle && typeof liveVehicle === "object") ? liveVehicle : null;
+    const tripArr = Array.isArray(trips) ? trips : [];
+    const activeTrip = tripArr.find(t => t && t.status === "active") || null;
+    const latestTrip = tripArr.length > 0 ? tripArr[0] : null;
+    if (!lv && !latestTrip) return null;
+
+    const nowVal = nowEpochMs != null ? Number(nowEpochMs) : Date.now();
+    const syncTs = (lv && (Number(lv.received_at_ms) || Number(lv.ts_ms))) ||
+      (latestTrip && (Number(latestTrip.end_time_ms) || Number(latestTrip.start_time_ms))) || 0;
+    const syncAge = fmtSyncAgeShort(syncTs, nowVal);
+
+    // 1. 实时坐标与历史常去中文地名就近匹配（180m 精准命中短地名，1.5km 命中“XX附近”）
+    let targetLat = null, targetLon = null, fromLiveCoord = false;
+    if (lv && lv.has_location && isValidTrackCoord(lv)) {
+      targetLat = Number(lv.lat);
+      targetLon = Number(lv.lon);
+      fromLiveCoord = true;
+    } else if (activeTrip) {
+      const aCand = isValidTrackCoord({ lat: activeTrip.end_lat, lon: activeTrip.end_lon })
+        ? { lat: activeTrip.end_lat, lon: activeTrip.end_lon }
+        : { lat: activeTrip.start_lat, lon: activeTrip.start_lon };
+      if (isValidTrackCoord(aCand)) {
+        targetLat = Number(aCand.lat);
+        targetLon = Number(aCand.lon);
+      }
+    } else if (latestTrip && isValidTrackCoord({ lat: latestTrip.end_lat, lon: latestTrip.end_lon })) {
+      targetLat = Number(latestTrip.end_lat);
+      targetLon = Number(latestTrip.end_lon);
+    }
+    const hasCoords = targetLat != null && targetLon != null;
+
+    let matchedPoi = (lv && lv.location_name && String(lv.location_name).trim()) ? String(lv.location_name).trim() : "";
+    if (!matchedPoi && hasCoords) {
+      let bestKm = Infinity;
+      let bestName = "";
+      for (const t of tripArr) {
+        if (!t) continue;
+        const eLoc = (t.end_location || "").trim();
+        if (eLoc && isValidTrackCoord({ lat: t.end_lat, lon: t.end_lon })) {
+          const d = geoDistanceKm(targetLat, targetLon, Number(t.end_lat), Number(t.end_lon));
+          if (d < bestKm) { bestKm = d; bestName = eLoc; }
+        }
+        const sLoc = (t.start_location || "").trim();
+        if (sLoc && isValidTrackCoord({ lat: t.start_lat, lon: t.start_lon })) {
+          const d = geoDistanceKm(targetLat, targetLon, Number(t.start_lat), Number(t.start_lon));
+          if (d < bestKm) { bestKm = d; bestName = sLoc; }
+        }
+      }
+      if (bestName && bestKm <= 0.18) {
+        matchedPoi = bestName;
+      } else if (bestName && bestKm <= 1.50) {
+        matchedPoi = bestName + "附近";
+      }
+    }
+    if (!matchedPoi && !fromLiveCoord && latestTrip) {
+      matchedPoi = (latestTrip.end_location || latestTrip.start_location || "").trim();
+    }
+
+    const isDriving = Boolean((lv && lv.is_driving) || activeTrip);
+    const spdVal = (lv && lv.speed_kmh != null && isFinite(Number(lv.speed_kmh))) ? Math.max(0, Math.round(Number(lv.speed_kmh))) : null;
+    let locText = "";
+    if (isDriving) {
+      const spdPart = (spdVal != null && spdVal > 0) ? (spdVal + " km/h") : "行驶中";
+      locText = matchedPoi ? (matchedPoi + " · " + spdPart) : ("行驶中" + (spdVal != null && spdVal > 0 ? (" · " + spdVal + " km/h") : ""));
+    } else {
+      locText = matchedPoi || (hasCoords ? "已驻车 · 点击定位" : "");
+    }
+    const locTitleParts = [];
+    if (hasCoords) locTitleParts.push("点击在地图定位车辆当前位置");
+    if (matchedPoi) locTitleParts.push("位置: " + matchedPoi);
+    if (!fromLiveCoord && hasCoords) locTitleParts.push("来源: 最近行程终点");
+    if (syncAge) locTitleParts.push("同步: " + syncAge);
+
+    // 2. 当前电量 + 剩余续航 / 充电中实时功率与剩余时间
+    const socNum = (lv && lv.soc != null && isFinite(Number(lv.soc)) && Number(lv.soc) >= 0 && Number(lv.soc) <= 100)
+      ? Number(lv.soc)
+      : ((latestTrip && latestTrip.end_soc != null && isFinite(Number(latestTrip.end_soc)) && Number(latestTrip.end_soc) >= 0)
+        ? Number(latestTrip.end_soc)
+        : null);
+    const socStr = socNum != null ? (fmtSoc(socNum) + "%") : "";
+    const chargeState = (lv && lv.charge_state != null && isFinite(Number(lv.charge_state))) ? Number(lv.charge_state) : null;
+    const elecKm = (lv && lv.remaining_range_km != null && Number(lv.remaining_range_km) > 0) ? Math.round(Number(lv.remaining_range_km)) : null;
+    const fuelSoc = (lv && lv.fuel_soc != null && isFinite(Number(lv.fuel_soc)) && Number(lv.fuel_soc) >= 0) ? Number(lv.fuel_soc) : null;
+    const fuelKm = (lv && lv.fuel_range_km != null && Number(lv.fuel_range_km) > 0) ? Math.round(Number(lv.fuel_range_km)) : null;
+    const combKm = (lv && lv.combined_range_km != null && Number(lv.combined_range_km) > 0) ? Math.round(Number(lv.combined_range_km)) : null;
+
+    let socLabel = "电量";
+    let socText = "";
+    let socTone = "normal";
+    if (chargeState === 1 && !isDriving) {
+      socLabel = "⚡ 充电中";
+      socTone = "charging";
+      const pwrNum = (lv && lv.charging_power_kw != null && Number(lv.charging_power_kw) >= 0.3) ? Number(lv.charging_power_kw) : null;
+      const remMin = (lv && lv.charge_remain_min != null && Number(lv.charge_remain_min) > 0) ? Math.round(Number(lv.charge_remain_min)) : 0;
+      const remStr = remMin > 0
+        ? (remMin < 60 ? ("余" + remMin + "分") : ("余" + Math.floor(remMin / 60) + "h" + (remMin % 60 ? (remMin % 60) + "m" : "")))
+        : "";
+      const extras = [];
+      if (pwrNum != null) extras.push(pwrNum.toFixed(1) + " kW");
+      if (remStr) extras.push(remStr);
+      socText = (socStr || "--%") + (extras.length ? (" · " + extras.join(" ")) : "");
+    } else if (chargeState === 2 && !isDriving && socNum != null && socNum >= 99.5) {
+      socLabel = "⚡ 已充满";
+      socTone = "charging";
+      socText = socStr + (elecKm != null ? (" · " + elecKm + " km") : "");
+    } else if (chargeState === 3 && !isDriving) {
+      socLabel = "⚠️ 充电故障";
+      socTone = "alert";
+      socText = socStr || "请检查";
+    } else if (chargeState === 4 && !isDriving) {
+      socLabel = "预约充电";
+      socText = (socStr || "--%") + (elecKm != null ? (" · " + elecKm + " km") : "");
+    } else if (socStr) {
+      if (socNum != null && socNum < 15) socTone = "warn";
+      if (fuelSoc != null && (fuelKm != null || combKm != null)) {
+        const ePart = elecKm != null ? (elecKm + " km") : (combKm != null ? ("综合 " + combKm + " km") : "");
+        const fPart = fuelKm != null ? ("油 " + fuelKm + " km") : ("油 " + Math.round(fuelSoc) + "%");
+        socText = socStr + (ePart ? (" · " + ePart) : "") + " · " + fPart;
+      } else {
+        socText = socStr + (elecKm != null ? (" · " + elecKm + " km") : "");
+      }
+    }
+
+    const socTitleParts = [];
+    if (socStr) socTitleParts.push("当前电量: " + socStr);
+    if (elecKm != null) socTitleParts.push("纯电续航: " + elecKm + " km");
+    if (fuelKm != null) socTitleParts.push("燃油续航: " + fuelKm + " km");
+    if (combKm != null) socTitleParts.push("综合续航: " + combKm + " km");
+    const odoVal = (lv && lv.mileage_km != null && Number(lv.mileage_km) > 0)
+      ? Number(lv.mileage_km)
+      : ((latestTrip && latestTrip.end_mileage != null && Number(latestTrip.end_mileage) > 0) ? Number(latestTrip.end_mileage) : null);
+    if (odoVal != null) socTitleParts.push("总里程表: " + odoVal.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " km");
+    if (lv && lv.min_battery_temp_c != null && isFinite(Number(lv.min_battery_temp_c))) {
+      socTitleParts.push("电池最低温: " + fmtCompactTemp(lv.min_battery_temp_c));
+    }
+
+    // 3. 车内温度 + 空调运行状态
+    let tempText = "";
+    let tempTone = "normal";
+    const inTempStr = lv ? fmtCompactTemp(lv.interior_temp_c) : "";
+    const acOn = Boolean(lv && lv.ac_on === true);
+    const acSetStr = lv ? fmtCompactTemp(lv.ac_target_temp_c) : "";
+    if (inTempStr) {
+      if (acOn) {
+        tempText = inTempStr + " · 空调" + (acSetStr ? (" " + acSetStr) : "开");
+        tempTone = "active";
+      } else {
+        tempText = inTempStr;
+      }
+    } else if (acOn) {
+      tempText = "空调" + (acSetStr ? (" " + acSetStr) : "已开启");
+      tempTone = "active";
+    }
+    const tempTitleParts = [];
+    if (inTempStr) tempTitleParts.push("车内实测温度: " + inTempStr);
+    if (lv && lv.ac_on != null) tempTitleParts.push("空调状态: " + (acOn ? ("开启" + (acSetStr ? ("（设定 " + acSetStr + "）") : "")) : "关闭"));
+    if (lv && lv.min_battery_temp_c != null) tempTitleParts.push("动力电池最低温: " + fmtCompactTemp(lv.min_battery_temp_c));
+
+    // 4. 门锁 / 车窗 / 舱门 / 哨兵 / 四轮胎压安防胶囊
+    let guardText = "";
+    let guardTone = "normal";
+    const openDoors = (lv && Array.isArray(lv.open_doors)) ? lv.open_doors.filter(Boolean) : [];
+    const openWins = (lv && Array.isArray(lv.open_windows)) ? lv.open_windows.filter(Boolean) : [];
+    const locked = lv ? lv.locked : null;
+    const sentry = Boolean(lv && lv.sentry_mode === true);
+    const tires = (lv && lv.tires_kpa && typeof lv.tires_kpa === "object") ? lv.tires_kpa : null;
+    const tireNums = tires ? [tires.lf, tires.rf, tires.lr, tires.rr].filter(v => v != null && isFinite(Number(v))).map(Number) : [];
+    const lowTire = tireNums.some(v => v < 200);
+    const highTire = tireNums.some(v => v > 320);
+
+    if (openDoors.length > 0) {
+      guardText = "⚠️ " + (openDoors.length === 1 ? (openDoors[0] + "未关") : (openDoors[0] + "等" + openDoors.length + "处未关"));
+      guardTone = "warn";
+    } else if (!isDriving && locked === false) {
+      guardText = openWins.length > 0 ? "⚠️ 未锁·窗未关" : "⚠️ 未落锁";
+      guardTone = "warn";
+    } else if (!isDriving && openWins.length > 0) {
+      guardText = "⚠️ " + (openWins.length === 1 ? (openWins[0] + "窗未关") : ("车窗未关(" + openWins.length + ")"));
+      guardTone = "warn";
+    } else if (lowTire) {
+      guardText = "⚠️ 胎压偏低";
+      guardTone = "warn";
+    } else if (highTire) {
+      guardText = "⚠️ 胎压偏高";
+      guardTone = "warn";
+    } else if (!isDriving && locked === true) {
+      guardText = sentry ? "已落锁 · 哨兵" : "已落锁";
+      guardTone = "good";
+    } else if (!isDriving && sentry) {
+      guardText = "哨兵开启";
+      guardTone = "good";
+    }
+
+    const guardTitleParts = [];
+    if (locked != null) guardTitleParts.push("门锁: " + (locked ? "已落锁" : "未落锁"));
+    if (openDoors.length) guardTitleParts.push("未关舱门: " + openDoors.join("、"));
+    if (openWins.length) guardTitleParts.push("未关车窗: " + openWins.join("、"));
+    if (lv && lv.sentry_mode != null) guardTitleParts.push("哨兵模式: " + (sentry ? "开启" : "关闭"));
+    if (tires && tireNums.length > 0) {
+      const fp = (v) => (v != null && isFinite(Number(v))) ? Math.round(Number(v)) : "--";
+      guardTitleParts.push("四轮胎压(kPa): 左前" + fp(tires.lf) + " / 右前" + fp(tires.rf) + " / 左后" + fp(tires.lr) + " / 右后" + fp(tires.rr));
+    }
+    if (odoVal != null) guardTitleParts.push("总里程: " + odoVal.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " km");
+    if (syncAge) guardTitleParts.push("车况更新: " + syncAge);
+
+    const hasAnyVisible = Boolean(locText || socText || tempText || guardText);
+    if (!hasAnyVisible) return null;
+
+    return {
+      hasCoords,
+      targetLat,
+      targetLon,
+      isDriving,
+      activeTripId: activeTrip ? activeTrip.id : null,
+      locText,
+      locTitle: locTitleParts.join(" · "),
+      socLabel,
+      socText,
+      socTone,
+      socTitle: socTitleParts.join(" · "),
+      tempText,
+      tempTone,
+      tempTitle: tempTitleParts.join(" · "),
+      guardText,
+      guardTone,
+      guardTitle: guardTitleParts.join(" · ")
+    };
+  }
+
+  function renderLiveVehicleTopBar() {
+    const wrap = $("liveVehicleStats");
+    if (!wrap) return;
+    const src = liveVehicleData || (statusData && statusData.live_vehicle) || null;
+    const info = formatLiveVehicleTelemetry(src, allTrips, Date.now());
+    if (!info) {
+      wrap.style.display = "none";
+      return;
+    }
+    wrap.style.display = "inline-flex";
+
+    const locChip = $("statLocChip");
+    if (info.locText) {
+      locChip.style.display = "inline-flex";
+      locChip.classList.toggle("clickable", info.hasCoords);
+      locChip.title = info.locTitle || "车辆当前位置";
+      $("statLiveLoc").textContent = info.locText;
+    } else {
+      locChip.style.display = "none";
+    }
+
+    const socWrap = $("statLiveSocWrap");
+    if (info.socText) {
+      socWrap.style.display = "inline";
+      socWrap.className = info.socTone !== "normal" ? ("stat-tone-" + info.socTone) : "";
+      socWrap.title = info.socTitle || "";
+      $("statLiveSocLbl").textContent = info.socLabel;
+      $("statLiveSoc").textContent = info.socText;
+    } else {
+      socWrap.style.display = "none";
+    }
+
+    const tempWrap = $("statLiveTempWrap");
+    if (info.tempText) {
+      tempWrap.style.display = "inline";
+      tempWrap.className = info.tempTone !== "normal" ? ("stat-tone-" + info.tempTone) : "";
+      tempWrap.title = info.tempTitle || "";
+      $("statLiveTemp").textContent = info.tempText;
+    } else {
+      tempWrap.style.display = "none";
+    }
+
+    const guardWrap = $("statLiveGuardWrap");
+    if (info.guardText) {
+      guardWrap.style.display = "inline-flex";
+      guardWrap.className = "stat-guard-chip" + (info.guardTone === "warn" ? " warn" : (info.guardTone === "good" ? " good" : ""));
+      guardWrap.title = info.guardTitle || "";
+      $("statLiveGuard").textContent = info.guardText;
+    } else {
+      guardWrap.style.display = "none";
+    }
+  }
+
   function renderTopBar() {
     const poller = (statusData && statusData.poller) || {};
     const sess = (statusData && statusData.session) || {};
@@ -1533,6 +1925,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const role = !sess.logged_in ? "待同步凭据" : (paused ? "已暂停" : "采集中");
     $("roleBadge").textContent = role + car + ver;
 
+    renderLiveVehicleTopBar();
+
     const now = new Date();
     const curYm = now.getFullYear() + "-" + pad2(now.getMonth() + 1);
     let totalKm = 0, monthKm = 0;
@@ -1541,7 +1935,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       totalKm += d;
       if (fmtDateKey(t.start_time_ms).startsWith(curYm)) monthKm += d;
     }
-    $("statTrips").textContent = String(allTrips.length);
+    $("statTrips").textContent = allTrips.length + " 次";
     $("statTotalKm").textContent = totalKm.toFixed(1) + " km";
     $("statMonthKm").textContent = monthKm.toFixed(1) + " km";
 
@@ -1553,6 +1947,14 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       $("statCharge").textContent = "-";
     }
     renderStorageTelemetry(statusData && statusData.storage);
+
+    const tb = document.querySelector(".topbar");
+    if (tb && tb.offsetHeight > 0 && tb.offsetHeight !== lastTopbarHeight) {
+      lastTopbarHeight = tb.offsetHeight;
+      if (typeof resizeCanvas === "function" && canvas && canvas.parentElement) {
+        window.requestAnimationFrame(resizeCanvas);
+      }
+    }
   }
 
   // ==================== 侧边栏过滤与行程列表渲染（方式 A-1：跨年下拉账单 + 月度可折叠分组） ====================
@@ -2028,6 +2430,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   async function selectTrip(tripId) {
     livePollGeneration++;
+    liveVehicleFocusPin = null;
     cancelLiveGlide();
     stopPlayback();
     selectedTripId = tripId;
@@ -2639,9 +3042,70 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       }
     }
 
-    if (!currentPoints.length) return;
     const sx = (bx) => (bx - cBx) * worldScale + halfW;
     const sy = (by) => (by - cBy) * worldScale + halfH;
+
+    function fillPillPath(x, y, w, h, r) {
+      const rr = Math.min(r, w * 0.5, h * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.lineTo(x + w - rr, y);
+      ctx.arcTo(x + w, y, x + w, y + rr, rr);
+      ctx.lineTo(x + w, y + h - rr);
+      ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+      ctx.lineTo(x + rr, y + h);
+      ctx.arcTo(x, y + h, x, y + h - rr, rr);
+      ctx.lineTo(x, y + rr);
+      ctx.arcTo(x, y, x + rr, y, rr);
+      ctx.closePath();
+    }
+
+    function drawLiveFocusMarker() {
+      if (!liveVehicleFocusPin || !isValidTrackCoord(liveVehicleFocusPin)) return;
+      const fx = sx(lon2bx(Number(liveVehicleFocusPin.lon)));
+      const fy = sy(lat2by(Number(liveVehicleFocusPin.lat)));
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(fx, fy, 18, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0, 200, 83, 0.22)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(fx, fy, 11, 0, Math.PI * 2);
+      ctx.fillStyle = "#00C853";
+      ctx.fill();
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.stroke();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = "bold 10px -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("车", fx, fy + 0.5);
+
+      const lbl = "当前车辆 · " + (liveVehicleFocusPin.label || "已驻车");
+      ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif";
+      const padX = 9, pillH = 23;
+      const pillW = Math.ceil(padX * 2 + ctx.measureText(lbl).width);
+      const px = Math.max(8, Math.min(viewW - pillW - 8, fx - pillW * 0.5));
+      const pyAbove = fy - 20 - pillH;
+      const py = pyAbove < 14 ? Math.min(viewH - pillH - 8, fy + 20) : pyAbove;
+      fillPillPath(px, py, pillW, pillH, pillH * 0.5);
+      ctx.fillStyle = mapDark ? "rgba(18, 22, 29, 0.94)" : "rgba(22, 27, 34, 0.90)";
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(0, 200, 83, 0.55)";
+      ctx.stroke();
+      ctx.fillStyle = "#4ade80";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(lbl, px + padX, py + pillH * 0.5 + 0.5);
+      ctx.restore();
+    }
+
+    if (!currentPoints.length) {
+      drawLiveFocusMarker();
+      return;
+    }
 
     // 1. 全段圆弧贝塞尔平滑底轨（深色外描边底衬 + 浅底轨，路口圆角与 180° 掉头与手机 App 完全一致）
     const interp = interpolatePoint(progress);
@@ -2717,21 +3181,6 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       ctx.restore();
     }
 
-    function fillPillPath(x, y, w, h, r) {
-      const rr = Math.min(r, w * 0.5, h * 0.5);
-      ctx.beginPath();
-      ctx.moveTo(x + rr, y);
-      ctx.lineTo(x + w - rr, y);
-      ctx.arcTo(x + w, y, x + w, y + rr, rr);
-      ctx.lineTo(x + w, y + h - rr);
-      ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
-      ctx.lineTo(x + rr, y + h);
-      ctx.arcTo(x, y + h, x, y + h - rr, rr);
-      ctx.lineTo(x, y + rr);
-      ctx.arcTo(x, y, x + rr, y, rr);
-      ctx.closePath();
-    }
-
     drawPin(sx(BASE_X[0]), sy(BASE_Y[0]), "起", "#00C853");
     if (!currentTripIsLive && BASE_X.length >= 2) {
       const last = BASE_X.length - 1;
@@ -2798,7 +3247,44 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       ctx.fillText(spdText, px + padX + dotR * 2 + gap, py + pillH * 0.5 + 0.5);
       ctx.restore();
     }
+
+    if (liveVehicleFocusPin && !currentTripIsLive) {
+      drawLiveFocusMarker();
+    }
   }
+
+  async function focusLiveVehicleOnMap() {
+    const src = liveVehicleData || (statusData && statusData.live_vehicle) || null;
+    const info = formatLiveVehicleTelemetry(src, allTrips, Date.now());
+    if (!info || !info.hasCoords) return;
+    if (info.activeTripId) {
+      liveVehicleFocusPin = null;
+      if (selectedTripId !== info.activeTripId) {
+        await selectTrip(info.activeTripId);
+      }
+      followCar = true;
+      $("btnFollowCar").classList.add("active");
+      centerLat = info.targetLat;
+      centerLon = info.targetLon;
+      zoom = Math.max(zoom, 15.8);
+      renderMap();
+      return;
+    }
+    stopPlayback();
+    followCar = false;
+    $("btnFollowCar").classList.remove("active");
+    liveVehicleFocusPin = {
+      lat: info.targetLat,
+      lon: info.targetLon,
+      label: info.locText || "已驻车"
+    };
+    centerLat = info.targetLat;
+    centerLon = info.targetLon;
+    zoom = Math.max(zoom, 16.0);
+    $("mapToast").style.display = "none";
+    renderMap();
+  }
+  $("statLocChip").addEventListener("click", focusLiveVehicleOnMap);
 
   // 地图鼠标拖拽与滚轮缩放（手动拖拽地图时自动解除镜头跟随，不抢夺用户视角）
   let dragging = false, lastMx = 0, lastMy = 0;
@@ -3120,13 +3606,27 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
   });
 
+  function redactStatusForAdminDisplay(st) {
+    if (!st || typeof st !== "object") return st;
+    const copy = Object.assign({}, st);
+    if (copy.live_vehicle && typeof copy.live_vehicle === "object") {
+      const lvCopy = Object.assign({}, copy.live_vehicle);
+      if (lvCopy.lat != null) lvCopy.lat = "<已脱敏>";
+      if (lvCopy.lon != null) lvCopy.lon = "<已脱敏>";
+      if (lvCopy.location_name) lvCopy.location_name = "<已脱敏>";
+      copy.live_vehicle = lvCopy;
+    }
+    return copy;
+  }
+
   async function openAdminModalAndRefresh() {
     $("adminModal").classList.add("open");
     try {
       const st = await apiFetch("./api/status");
       statusData = st;
+      if (st && st.live_vehicle !== undefined) liveVehicleData = st.live_vehicle;
       renderTopBar();
-      $("admOutput").textContent = JSON.stringify(st, null, 2);
+      $("admOutput").textContent = JSON.stringify(redactStatusForAdminDisplay(st), null, 2);
     } catch (err) {
       $("admOutput").textContent = "获取失败：" + err.message;
     }
@@ -3136,8 +3636,10 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   $("admRefresh").addEventListener("click", async () => {
     const st = await apiFetch("./api/status");
-    statusData = st; renderTopBar();
-    $("admOutput").textContent = JSON.stringify(st, null, 2);
+    statusData = st;
+    if (st && st.live_vehicle !== undefined) liveVehicleData = st.live_vehicle;
+    renderTopBar();
+    $("admOutput").textContent = JSON.stringify(redactStatusForAdminDisplay(st), null, 2);
   });
   $("admPollOnce").addEventListener("click", async () => {
     $("admOutput").textContent = "正在立即采样一次...";
@@ -3158,6 +3660,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   $("admClearAuth").addEventListener("click", async () => {
     if (!window.confirm("确定清空云端已保存的零跑账号登录凭据吗？")) return;
     const r = await apiFetch("./api/session/clear", { method: "POST", json: {} });
+    liveVehicleData = null;
+    liveVehicleFocusPin = null;
     $("admOutput").textContent = JSON.stringify(r, null, 2);
     reloadAllData(false);
   });

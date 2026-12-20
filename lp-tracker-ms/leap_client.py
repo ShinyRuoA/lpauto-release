@@ -359,6 +359,215 @@ def _parse_battery_thermal_active(value: Any) -> Optional[bool]:
     return None
 
 
+def _parse_range_km(value: Any, allow_zero: bool = False) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    txt = str(value).strip()
+    if not txt or txt == "--":
+        return None
+    txt = re.sub(r"(?i)km$|k$", "", txt).strip()
+    num = _to_float(txt)
+    if num is None or not (0.0 <= num <= 2500.0):
+        return None
+    if num == 0.0 and not allow_zero:
+        return None
+    return round(num, 1)
+
+
+def _resolve_ranges_km(
+    signal_map: Dict[str, Any],
+    car_type: str,
+    soc: Optional[float],
+    fuel_soc: Optional[float],
+) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """严格对齐 VehicleStatusMapper：根据 3262(rangeMode) 与车型解析纯电、燃油、综合剩余续航（km）。"""
+    allow_zero_elec = soc is not None and soc <= 0.0
+    raw_mode = signal_map.get("3262") if signal_map.get("3262") is not None else signal_map.get("rangeMode")
+    mode_txt = str(raw_mode).strip() if raw_mode is not None else ""
+    if mode_txt in ("0", "0.0"):
+        mode_norm = "0"
+    elif mode_txt in ("1", "1.0"):
+        mode_norm = "1"
+    else:
+        mode_norm = ""
+
+    def _first_km(keys: Tuple[str, ...], allow_zero: bool = False) -> Optional[float]:
+        for k in keys:
+            if k in signal_map and signal_map.get(k) is not None:
+                v = _parse_range_km(signal_map.get(k), allow_zero=allow_zero)
+                if v is not None:
+                    return v
+        return None
+
+    def _group_km(std_keys: Tuple[str, ...], dyn_keys: Tuple[str, ...], allow_zero: bool = False) -> Optional[float]:
+        if mode_norm == "0":
+            return _first_km(std_keys, allow_zero=allow_zero)
+        if mode_norm == "1":
+            return _first_km(dyn_keys, allow_zero=allow_zero)
+        if any(k in signal_map for k in dyn_keys):
+            v = _first_km(dyn_keys, allow_zero=allow_zero)
+            if v is not None:
+                return v
+        if any(k in signal_map for k in std_keys):
+            return _first_km(std_keys, allow_zero=allow_zero)
+        return None
+
+    modern_keys = (
+        "3256", "3257", "3258", "3259", "3260", "3261",
+        "electricRangeStandard", "maxRange", "expectedMileage",
+        "fuelRangeStandard", "fuelRangeDynamic",
+        "combinedRangeStandard", "combinedRangeDynamic",
+    )
+    ct_lower = (car_type or "").lower()
+    if "t03" in ct_lower:
+        elec_km = _first_km(("3260", "expectedMileage"), allow_zero=allow_zero_elec)
+    elif "c11" in ct_lower and not any(k in signal_map for k in modern_keys):
+        elec_km = _first_km(("2188", "liveRemainingRange"), allow_zero=allow_zero_elec)
+    else:
+        elec_km = _group_km(
+            ("3257", "electricRangeStandard", "maxRange"),
+            ("3260", "expectedMileage"),
+            allow_zero=allow_zero_elec,
+        )
+        if elec_km is None:
+            elec_km = _first_km(("2188", "liveRemainingRange"), allow_zero=allow_zero_elec)
+
+    comb_km = _group_km(
+        ("3258", "combinedRangeStandard"),
+        ("3261", "combinedRangeDynamic"),
+        allow_zero=False,
+    )
+    fuel_km: Optional[float] = None
+    if fuel_soc is None or fuel_soc > 0.0:
+        fuel_km = _group_km(
+            ("3256", "fuelRangeStandard"),
+            ("3259", "fuelRangeDynamic"),
+            allow_zero=False,
+        )
+        if fuel_km is None and comb_km is not None and elec_km is not None and comb_km >= elec_km:
+            diff = round(comb_km - elec_km, 1)
+            if diff > 0.0 and (fuel_soc is not None and fuel_soc > 0.0):
+                fuel_km = diff
+    return elec_km, fuel_km, comb_km
+
+
+def _parse_charge_remain_min(value: Any) -> Optional[int]:
+    """对齐 ChargeStatus.remainingMinutes（1200 / chargeRemainTime），返回有效正整数分钟。"""
+    if value is None or isinstance(value, bool):
+        return None
+    txt = str(value).strip()
+    if not txt or txt == "--":
+        return None
+    if txt.startswith("约"):
+        txt = txt[1:].strip()
+    m_hr = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:小时|时|h|hr)\s*(?:(\d+(?:\.\d+)?)\s*(?:分钟|分|m|min)?)?", txt, re.I)
+    if m_hr:
+        h_val = _to_float(m_hr.group(1))
+        m_val = _to_float(m_hr.group(2)) if m_hr.group(2) else 0.0
+        if h_val is None or m_val is None or m_val >= 60.0:
+            return None
+        mins = int(round(h_val * 60.0 + m_val))
+    else:
+        cleaned = re.sub(r"(?:分钟|分|min|m)$", "", txt, flags=re.I).strip()
+        f_val = _to_float(cleaned)
+        if f_val is None:
+            return None
+        mins = int(round(f_val))
+    return mins if 1 <= mins <= 6000 else None
+
+
+def _parse_strict_binary_state(
+    value: Any,
+    true_tokens: Tuple[str, ...] = ("1", "true", "on", "open", "opened", "opening", "locked", "lock", "开启", "打开"),
+    false_tokens: Tuple[str, ...] = ("0", "false", "off", "closed", "close", "unlocked", "unlock", "关闭"),
+) -> Optional[bool]:
+    """仅接受明确 0/1 布尔语义，拒绝 2/255 等 CAN 未初始化哨兵值。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        f = float(value)
+        if f == 0.0:
+            return False
+        if f == 1.0:
+            return True
+        return None
+    if isinstance(value, str):
+        t = value.strip().lower()
+        if t in false_tokens or t == "0.0":
+            return False
+        if t in true_tokens or t == "1.0":
+            return True
+    return None
+
+
+def _parse_ac_target_temp_c(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    txt = str(value).strip()
+    if not txt or txt == "--":
+        return None
+    txt = txt.replace("°C", "").replace("℃", "").replace("C", "").strip()
+    num = _to_float(txt)
+    if num is not None and 14.0 <= num <= 36.0:
+        return round(num, 1)
+    return None
+
+
+def _parse_open_windows(signal_map: Dict[str, Any], car_type: str) -> Tuple[str, ...]:
+    """对齐 WidgetStatusMapper.openWindowLabels：检测四门车窗未关列表（T03 除外）。"""
+    if "t03" in (car_type or "").lower():
+        return ()
+    specs = (
+        ("左前", ("1693", "driverWindowStatus"), "leftFrontWindowPercent"),
+        ("右前", ("1694", "rightFrontWindowStatus"), "rightFrontWindowPercent"),
+        ("左后", ("1695", "leftRearWindowStatus"), "leftRearWindowPercent"),
+        ("右后", ("1696", "rightRearWindowStatus"), "rightRearWindowPercent"),
+    )
+    opened: List[str] = []
+    for label, status_keys, pct_key in specs:
+        pct_raw = signal_map.get(pct_key)
+        pct_num = _to_float(str(pct_raw).replace("%", "").strip()) if pct_raw is not None and not isinstance(pct_raw, bool) else None
+        if pct_num is not None and 0.0 < pct_num <= 100.0:
+            opened.append(label)
+            continue
+        for sk in status_keys:
+            if sk in signal_map and signal_map.get(sk) is not None:
+                st = _parse_strict_binary_state(
+                    signal_map.get(sk),
+                    true_tokens=("1", "true", "open", "opened", "opening"),
+                    false_tokens=("0", "false", "closed", "close"),
+                )
+                if st is True:
+                    opened.append(label)
+                break
+    return tuple(opened)
+
+
+def _parse_open_doors(signal_map: Dict[str, Any]) -> Tuple[str, ...]:
+    """对齐 MainActivity & TrunkStateMapper：检测四门、后备箱(1281)、前备箱(1282/1276)未关列表。"""
+    specs = (
+        ("主驾门", ("1277", "lbcmDriverDoorStatus")),
+        ("副驾门", ("1278", "rbcmDriverDoorStatus")),
+        ("左后门", ("1279", "lbcmLeftRearDoorStatus")),
+        ("右后门", ("1280", "rbcmRightRearDoorStatus")),
+        ("后备箱", ("1281", "bbcmBackDoorStatus")),
+        ("前备箱", ("1282", "hoodStatus", "1276", "fbcmHoodStatus", "frunkStatus")),
+    )
+    opened: List[str] = []
+    for label, keys in specs:
+        for k in keys:
+            if k in signal_map and signal_map.get(k) is not None:
+                st = _parse_strict_binary_state(
+                    signal_map.get(k),
+                    true_tokens=("1", "true", "open", "opened", "opening", "打开", "开启"),
+                    false_tokens=("0", "false", "closed", "close", "关闭"),
+                )
+                if st is True:
+                    opened.append(label)
+                break
+    return tuple(opened)
+
+
 @dataclass
 class OldAuth:
     account_id: str
@@ -538,6 +747,15 @@ class TelemetrySample:
     battery_current_a: Optional[float] = None
     interior_temp_c: Optional[float] = None
     battery_thermal_active: Optional[bool] = None
+    remaining_range_km: Optional[float] = None
+    fuel_range_km: Optional[float] = None
+    combined_range_km: Optional[float] = None
+    charge_remain_min: Optional[int] = None
+    locked: Optional[bool] = None
+    ac_on: Optional[bool] = None
+    ac_target_temp_c: Optional[float] = None
+    open_windows: Tuple[str, ...] = ()
+    open_doors: Tuple[str, ...] = ()
 
 
 def _find_object(root: Any, predicate: Callable[[Dict[str, Any]], bool]) -> Optional[Dict[str, Any]]:
@@ -706,6 +924,27 @@ def parse_telemetry(
     battery_thermal_active = _parse_battery_thermal_active(
         signal_map.get("1186") if signal_map.get("1186") is not None else signal_map.get("batteryThermalRequest")
     )
+    remaining_range_km, fuel_range_km, combined_range_km = _resolve_ranges_km(
+        signal_map, car_type=car_type, soc=soc, fuel_soc=fuel_soc
+    )
+    charge_remain_min = _parse_charge_remain_min(
+        signal_map.get("1200") if signal_map.get("1200") is not None else signal_map.get("chargeRemainTime")
+    )
+    locked = _parse_strict_binary_state(
+        signal_map.get("1298") if signal_map.get("1298") is not None else signal_map.get("driverDoorLockStatus"),
+        true_tokens=("1", "true", "locked", "lock"),
+        false_tokens=("0", "false", "unlocked", "unlock"),
+    )
+    ac_on = _parse_strict_binary_state(
+        signal_map.get("1938") if signal_map.get("1938") is not None else signal_map.get("acSwitch"),
+        true_tokens=("1", "true", "on"),
+        false_tokens=("0", "false", "off"),
+    )
+    ac_target_temp_c = _parse_ac_target_temp_c(
+        signal_map.get("2183") if signal_map.get("2183") is not None else signal_map.get("acSetting")
+    )
+    open_windows = _parse_open_windows(signal_map, car_type=car_type)
+    open_doors = _parse_open_doors(signal_map)
 
     has_positive_speed = speed_kmh is not None and speed_kmh > 0.0
     in_driving_gear = gear in DRIVING_GEARS
@@ -739,6 +978,15 @@ def parse_telemetry(
         battery_current_a=battery_current_a,
         interior_temp_c=interior_temp_c,
         battery_thermal_active=battery_thermal_active,
+        remaining_range_km=remaining_range_km,
+        fuel_range_km=fuel_range_km,
+        combined_range_km=combined_range_km,
+        charge_remain_min=charge_remain_min,
+        locked=locked,
+        ac_on=ac_on,
+        ac_target_temp_c=ac_target_temp_c,
+        open_windows=open_windows,
+        open_doors=open_doors,
     )
 
 
