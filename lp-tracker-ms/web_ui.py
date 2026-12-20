@@ -570,13 +570,13 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <span id="statLocChip" class="stat-live-loc" title="车辆实时位置">📍 <b id="statLiveLoc">--</b></span>
           <span id="statLiveSocWrap"><span id="statLiveSocLbl">电量</span> <b id="statLiveSoc">--</b></span>
           <span id="statLiveTempWrap" style="display:none;">车内 <b id="statLiveTemp">--</b></span>
+          <span id="statLiveOdoWrap" style="display:none;">总里程 <b id="statLiveOdo">--</b></span>
           <span id="statLiveGuardWrap" class="stat-guard-chip" style="display:none;"><b id="statLiveGuard">--</b></span>
           <i class="top-stats-divider" aria-hidden="true"></i>
         </div>
         <div class="top-cum-group">
-          <span>行程 <b id="statTrips">0 次</b></span>
-          <span>总里程 <b id="statTotalKm">0.0 km</b></span>
-          <span>本月 <b id="statMonthKm">0.0 km</b></span>
+          <span title="云端已采集记录的行程总次数与累计轨迹里程">行程 <b id="statTrips">0 次 / 0.0 km</b></span>
+          <span title="本月已采集记录的行程轨迹里程">本月 <b id="statMonthKm">0.0 km</b></span>
           <span>充电 <b id="statCharge">-</b></span>
           <span id="statStorageWrap" class="stat-storage-chip" style="display:none;" title="点击查看存储空间详情">存储 <b id="statStorage">-</b></span>
         </div>
@@ -1632,6 +1632,17 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     return (Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1)) + "°C";
   }
 
+  function fmtOdometerKm(val) {
+    if (val == null || typeof val === "boolean") return "";
+    const n = Number(val);
+    if (!isFinite(n) || n <= 0) return "";
+    const hasFrac = Math.abs(n - Math.round(n)) >= 0.05;
+    const raw = hasFrac ? n.toFixed(1) : String(Math.round(n));
+    const parts = raw.split(".");
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return parts.join(".") + " km";
+  }
+
   function formatLiveVehicleTelemetry(liveVehicle, trips, nowEpochMs) {
     const lv = (liveVehicle && typeof liveVehicle === "object") ? liveVehicle : null;
     const tripArr = Array.isArray(trips) ? trips : [];
@@ -1761,10 +1772,19 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     if (elecKm != null) socTitleParts.push("纯电续航: " + elecKm + " km");
     if (fuelKm != null) socTitleParts.push("燃油续航: " + fuelKm + " km");
     if (combKm != null) socTitleParts.push("综合续航: " + combKm + " km");
-    const odoVal = (lv && lv.mileage_km != null && Number(lv.mileage_km) > 0)
-      ? Number(lv.mileage_km)
-      : ((latestTrip && latestTrip.end_mileage != null && Number(latestTrip.end_mileage) > 0) ? Number(latestTrip.end_mileage) : null);
-    if (odoVal != null) socTitleParts.push("总里程表: " + odoVal.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " km");
+    let odoVal = (lv && lv.mileage_km != null && Number(lv.mileage_km) > 0) ? Number(lv.mileage_km) : null;
+    if (odoVal == null) {
+      for (const t of tripArr) {
+        if (!t) continue;
+        const em = Number(t.end_mileage);
+        const sm = Number(t.start_mileage);
+        if (isFinite(em) && em > 0 && (odoVal == null || em > odoVal)) odoVal = em;
+        if (isFinite(sm) && sm > 0 && (odoVal == null || sm > odoVal)) odoVal = sm;
+      }
+    }
+    const odoText = odoVal != null ? fmtOdometerKm(odoVal) : "";
+    const odoTitle = odoText ? ("整车仪表盘累计总里程: " + odoText) : "";
+    if (odoText) socTitleParts.push("整车总里程: " + odoText);
     if (lv && lv.min_battery_temp_c != null && isFinite(Number(lv.min_battery_temp_c))) {
       socTitleParts.push("电池最低温: " + fmtCompactTemp(lv.min_battery_temp_c));
     }
@@ -1835,10 +1855,10 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const fp = (v) => (v != null && isFinite(Number(v))) ? Math.round(Number(v)) : "--";
       guardTitleParts.push("四轮胎压(kPa): 左前" + fp(tires.lf) + " / 右前" + fp(tires.rf) + " / 左后" + fp(tires.lr) + " / 右后" + fp(tires.rr));
     }
-    if (odoVal != null) guardTitleParts.push("总里程: " + odoVal.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " km");
+    if (odoText) guardTitleParts.push("整车总里程: " + odoText);
     if (syncAge) guardTitleParts.push("车况更新: " + syncAge);
 
-    const hasAnyVisible = Boolean(locText || socText || tempText || guardText);
+    const hasAnyVisible = Boolean(locText || socText || tempText || odoText || guardText);
     if (!hasAnyVisible) return null;
 
     return {
@@ -1856,6 +1876,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       tempText,
       tempTone,
       tempTitle: tempTitleParts.join(" · "),
+      odoText,
+      odoTitle,
       guardText,
       guardTone,
       guardTitle: guardTitleParts.join(" · ")
@@ -1904,6 +1926,17 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       tempWrap.style.display = "none";
     }
 
+    const odoWrap = $("statLiveOdoWrap");
+    if (odoWrap) {
+      if (info.odoText) {
+        odoWrap.style.display = "inline";
+        odoWrap.title = info.odoTitle || "";
+        $("statLiveOdo").textContent = info.odoText;
+      } else {
+        odoWrap.style.display = "none";
+      }
+    }
+
     const guardWrap = $("statLiveGuardWrap");
     if (info.guardText) {
       guardWrap.style.display = "inline-flex";
@@ -1935,8 +1968,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       totalKm += d;
       if (fmtDateKey(t.start_time_ms).startsWith(curYm)) monthKm += d;
     }
-    $("statTrips").textContent = allTrips.length + " 次";
-    $("statTotalKm").textContent = totalKm.toFixed(1) + " km";
+    $("statTrips").textContent = allTrips.length + " 次 / " + totalKm.toFixed(1) + " km";
     $("statMonthKm").textContent = monthKm.toFixed(1) + " km";
 
     const cycles = (chargeData && Array.isArray(chargeData.cycles)) ? chargeData.cycles : [];
