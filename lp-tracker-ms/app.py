@@ -108,6 +108,11 @@ class TripEcBackfillRequest(BaseModel):
     limit: int = 20
 
 
+class TripEcUpdateRequest(BaseModel):
+    vin: str = ""
+    items: List[Dict[str, Any]] = []
+
+
 class VehicleProfileSyncRequest(BaseModel):
     vin: str = ""
     profile: Optional[Dict[str, Any]] = None
@@ -368,6 +373,10 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
     @app.post("/api/trips/backfill-ec", dependencies=[Depends(require_secret)])
     def api_backfill_trip_ec(req: TripEcBackfillRequest) -> Dict[str, Any]:
         return service.backfill_trip_energy_composition(vin=req.vin or None, limit=req.limit)
+
+    @app.post("/api/trips/update-ec", dependencies=[Depends(require_secret)])
+    def api_update_trip_ec(req: TripEcUpdateRequest) -> Dict[str, Any]:
+        return service.update_trip_energy_breakdowns(vin=req.vin, items=req.items)
 
     return app
 

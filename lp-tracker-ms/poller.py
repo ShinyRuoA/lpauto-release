@@ -1319,17 +1319,22 @@ def backfill_pending_trip_energy(
     db: TrackerDatabase,
     vin: str,
     max_items: int = 5,
-    min_retry_gap_ms: int = 60_000,
+    min_retry_gap_ms: Optional[int] = None,
+    max_attempts: int = TrackerDatabase.DEFAULT_EC_MAX_ATTEMPTS,
+    min_settle_after_end_ms: int = TrackerDatabase.DEFAULT_EC_INITIAL_SETTLE_DELAY_MS,
+    now_epoch_ms: Optional[int] = None,
 ) -> Dict[str, int]:
-    """按秒级起止时间窗静默补齐已完结行程的原厂三项分路度电（driverEC / acEC / otherEC），查过永久落盘零重复请求。"""
+    """按秒级起止时间窗静默补齐已完结行程的原厂三项分路度电（driverEC / acEC / otherEC），采用首查 2m 成熟延迟 + 6 次阶梯退避并永久落盘。"""
     clean_vin = (vin or "").strip()
     if not clean_vin or not client.session.old_auth:
         return {"checked": 0, "settled": 0}
     pending = db.list_trips_pending_ec(
         vin=clean_vin,
-        max_attempts=3,
+        max_attempts=max_attempts,
         min_retry_gap_ms=min_retry_gap_ms,
         limit=max(1, min(int(max_items), 40)),
+        min_settle_after_end_ms=min_settle_after_end_ms,
+        now_epoch_ms=now_epoch_ms,
     )
     checked = 0
     settled = 0
@@ -1338,7 +1343,7 @@ def backfill_pending_trip_energy(
         s_ms = int(row.get("start_time_ms") or 0)
         e_ms = int(row.get("end_time_ms") or 0)
         if s_ms <= 0 or e_ms <= s_ms:
-            db.save_trip_energy_composition(tid, None, None, None, settled=False)
+            db.save_trip_energy_composition(tid, None, None, None, settled=False, now_epoch_ms=now_epoch_ms)
             checked += 1
             continue
         b_sec = max(1, s_ms // 1000)
@@ -1358,10 +1363,10 @@ def backfill_pending_trip_energy(
             d_val = round(max(0.0, float(ec.get("driver_ec") or 0.0)), 2)
             a_val = round(max(0.0, float(ec.get("ac_ec") or 0.0)), 2)
             o_val = round(max(0.0, float(ec.get("other_ec") or 0.0)), 2)
-            db.save_trip_energy_composition(tid, d_val, a_val, o_val, settled=True)
+            db.save_trip_energy_composition(tid, d_val, a_val, o_val, settled=True, now_epoch_ms=now_epoch_ms)
             settled += 1
-        elif res_code == "100":
-            db.save_trip_energy_composition(tid, None, None, None, settled=False)
+        else:
+            db.save_trip_energy_composition(tid, None, None, None, settled=False, now_epoch_ms=now_epoch_ms)
     return {"checked": checked, "settled": settled}
 
 

@@ -13,8 +13,8 @@ from db import TrackerDatabase
 from leap_client import LeapClient, LeapSession
 from poller import BackgroundTrackPoller
 
-TRACKER_SERVICE_VERSION = "6.0.2"
-TRACKER_SERVICE_VERSION_CODE = 6_000_002
+TRACKER_SERVICE_VERSION = "6.0.4"
+TRACKER_SERVICE_VERSION_CODE = 6_000_004
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
@@ -359,6 +359,15 @@ class TrackerService:
                 db=self.db,
                 vin=target_vin,
                 max_items=max(1, min(int(limit), 40)),
-                min_retry_gap_ms=10_000,
+                min_retry_gap_ms=None,
             )
             return {"ok": True, **stats}
+
+    def update_trip_energy_breakdowns(
+        self,
+        vin: Optional[str] = None,
+        items: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        effective_vin = self._resolve_vin(vin)
+        updated = self.db.update_trip_energy_breakdowns(vin=effective_vin, items=items or [])
+        return {"ok": True, "updated": updated}

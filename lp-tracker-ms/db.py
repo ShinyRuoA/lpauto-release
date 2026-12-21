@@ -1541,43 +1541,99 @@ class TrackerDatabase:
 
         return self._run_with_retry(_exec)
 
+    DEFAULT_EC_MAX_ATTEMPTS = 6
+    DEFAULT_EC_INITIAL_SETTLE_DELAY_MS = 120_000
+    LEGACY_EC_BLACKLIST_MARKER = 99
+    LEGACY_EC_BLACKLIST_RECOVERY_AGE_MS = 24 * 3_600_000
+    EC_TIERED_RETRY_GAPS_MS: Tuple[int, ...] = (
+        0,
+        2 * 60_000,
+        8 * 60_000,
+        25 * 60_000,
+        60 * 60_000,
+        4 * 3_600_000,
+    )
+
+    @classmethod
+    def resolve_ec_retry_gap_ms(cls, checked_count: int, min_retry_gap_ms: Optional[int] = None) -> int:
+        if min_retry_gap_ms is not None:
+            return max(0, int(min_retry_gap_ms))
+        idx = max(0, min(int(checked_count), len(cls.EC_TIERED_RETRY_GAPS_MS) - 1))
+        return cls.EC_TIERED_RETRY_GAPS_MS[idx]
+
     def list_trips_pending_ec(
         self,
         vin: str,
-        max_attempts: int = 3,
-        min_retry_gap_ms: int = 60_000,
+        max_attempts: int = DEFAULT_EC_MAX_ATTEMPTS,
+        min_retry_gap_ms: Optional[int] = None,
         limit: int = 6,
+        min_settle_after_end_ms: int = DEFAULT_EC_INITIAL_SETTLE_DELAY_MS,
+        now_epoch_ms: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         clean_vin = (vin or "").strip()
         if not clean_vin:
             return []
-        with self._lock:
-            if self._has_pending_ec_by_vin.get(clean_vin) is False:
-                return []
+        # Do not use the old negative in-memory latch here.  A completed trip
+        # can become eligible after the 2-minute settle window, a retry gap, or
+        # the legacy-99 recovery window; a previous empty query must not hide
+        # that later candidate from the history page/backfill endpoint.
 
         safe_limit = max(1, min(int(limit), 50))
         safe_max_attempts = max(1, int(max_attempts))
-        ts_now = now_ms()
+        safe_settle_ms = max(0, int(min_settle_after_end_ms))
+        ts_now = int(now_epoch_ms) if now_epoch_ms is not None else now_ms()
 
         def _exec(conn: Any) -> List[Dict[str, Any]]:
             cur = conn.cursor()
             cur.execute(
                 self._sql(
                     """
-                    SELECT id, vin, start_time_ms, end_time_ms, distance_km, ec_checked_count, ec_checked_at_ms
+                    SELECT
+                        id, vin, start_time_ms, end_time_ms, distance_km,
+                        CASE
+                            WHEN COALESCE(ec_checked_count, 0) >= %s
+                             AND %s - end_time_ms < %s
+                            THEN 0
+                            ELSE COALESCE(ec_checked_count, 0)
+                        END AS ec_checked_count,
+                        CASE
+                            WHEN COALESCE(ec_checked_count, 0) >= %s
+                             AND %s - end_time_ms < %s
+                            THEN 0
+                            ELSE COALESCE(ec_checked_at_ms, 0)
+                        END AS ec_checked_at_ms
                     FROM trips
                     WHERE vin = %s
                       AND status = 'completed'
                       AND driver_ec_kwh IS NULL
                       AND ac_ec_kwh IS NULL
                       AND other_ec_kwh IS NULL
-                      AND COALESCE(ec_checked_count, 0) < %s
+                      AND (
+                          COALESCE(ec_checked_count, 0) < %s
+                          OR (
+                              COALESCE(ec_checked_count, 0) >= %s
+                              AND %s - end_time_ms < %s
+                          )
+                      )
                       AND end_time_ms > start_time_ms
                     ORDER BY start_time_ms DESC
                     LIMIT %s
                     """
                 ),
-                (clean_vin, safe_max_attempts, safe_limit),
+                (
+                    self.LEGACY_EC_BLACKLIST_MARKER,
+                    ts_now,
+                    self.LEGACY_EC_BLACKLIST_RECOVERY_AGE_MS,
+                    self.LEGACY_EC_BLACKLIST_MARKER,
+                    ts_now,
+                    self.LEGACY_EC_BLACKLIST_RECOVERY_AGE_MS,
+                    clean_vin,
+                    safe_max_attempts,
+                    self.LEGACY_EC_BLACKLIST_MARKER,
+                    ts_now,
+                    self.LEGACY_EC_BLACKLIST_RECOVERY_AGE_MS,
+                    safe_limit,
+                ),
             )
             fetched = [dict(r) for r in cur.fetchall()]
             cur.close()
@@ -1591,11 +1647,18 @@ class TrackerDatabase:
 
         with self._lock:
             self._has_pending_ec_by_vin[clean_vin] = True
-        return [
-            r
-            for r in all_pending
-            if ts_now - int(r.get("ec_checked_at_ms") or 0) >= max(0, int(min_retry_gap_ms))
-        ]
+
+        ready: List[Dict[str, Any]] = []
+        for r in all_pending:
+            end_ms = int(r.get("end_time_ms") or 0)
+            if safe_settle_ms > 0 and end_ms > 0 and (ts_now - end_ms) < safe_settle_ms:
+                continue
+            cnt = max(0, int(r.get("ec_checked_count") or 0))
+            checked_at = int(r.get("ec_checked_at_ms") or 0)
+            gap_ms = self.resolve_ec_retry_gap_ms(cnt, min_retry_gap_ms)
+            if cnt == 0 or checked_at <= 0 or (ts_now - checked_at) >= gap_ms:
+                ready.append(r)
+        return ready
 
     def save_trip_energy_composition(
         self,
@@ -1604,9 +1667,10 @@ class TrackerDatabase:
         ac_ec_kwh: Optional[float],
         other_ec_kwh: Optional[float],
         settled: bool,
+        now_epoch_ms: Optional[int] = None,
     ) -> None:
         tid = int(trip_id)
-        ts_now = now_ms()
+        ts_now = int(now_epoch_ms) if now_epoch_ms is not None else now_ms()
 
         def _exec(conn: Any) -> None:
             cur = conn.cursor()
@@ -1642,6 +1706,82 @@ class TrackerDatabase:
 
         with self._write_lock:
             self._run_with_retry(_exec)
+
+    def update_trip_energy_breakdowns(self, vin: str, items: List[Dict[str, Any]]) -> int:
+        """接收客户端兜底查获的原厂三项分路能耗回写（仅当云端对应已完结行程尚未写入分项能耗时落盘）。"""
+        clean_vin = (vin or "").strip()
+        if not isinstance(items, list) or not items:
+            return 0
+        ts_now = now_ms()
+
+        prepared: List[Tuple[int, float, float, float]] = []
+        for raw in items[:100]:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                tid = int(raw.get("trip_id") if raw.get("trip_id") is not None else (raw.get("tripId") or 0))
+            except (TypeError, ValueError):
+                continue
+            if tid <= 0:
+                continue
+            d_opt = self._clean_opt_float(
+                raw.get("driver_ec_kwh") if raw.get("driver_ec_kwh") is not None else raw.get("driverEnergyKwh"),
+                0.0,
+                200.0,
+            )
+            a_opt = self._clean_opt_float(
+                raw.get("ac_ec_kwh") if raw.get("ac_ec_kwh") is not None else raw.get("acEnergyKwh"),
+                0.0,
+                200.0,
+            )
+            o_opt = self._clean_opt_float(
+                raw.get("other_ec_kwh") if raw.get("other_ec_kwh") is not None else raw.get("otherEnergyKwh"),
+                0.0,
+                200.0,
+            )
+            if d_opt is None and a_opt is None and o_opt is None:
+                continue
+            prepared.append(
+                (
+                    tid,
+                    round(float(d_opt or 0.0), 2),
+                    round(float(a_opt or 0.0), 2),
+                    round(float(o_opt or 0.0), 2),
+                )
+            )
+
+        if not prepared:
+            return 0
+
+        def _exec(conn: Any) -> int:
+            cur = conn.cursor()
+            updated_count = 0
+            for tid, d_val, a_val, o_val in prepared:
+                where_clauses = [
+                    "id = %s",
+                    "status = 'completed'",
+                    "driver_ec_kwh IS NULL",
+                    "ac_ec_kwh IS NULL",
+                    "other_ec_kwh IS NULL",
+                ]
+                params: List[Any] = [d_val, a_val, o_val, ts_now, ts_now, tid]
+                if clean_vin:
+                    where_clauses.append("vin = %s")
+                    params.append(clean_vin)
+                sql = (
+                    "UPDATE trips SET "
+                    "driver_ec_kwh = %s, ac_ec_kwh = %s, other_ec_kwh = %s, "
+                    "ec_checked_count = 99, ec_checked_at_ms = %s, updated_at_ms = %s "
+                    f"WHERE {' AND '.join(where_clauses)}"
+                )
+                cur.execute(self._sql(sql), tuple(params))
+                if cur.rowcount > 0:
+                    updated_count += 1
+            cur.close()
+            return updated_count
+
+        with self._write_lock:
+            return self._run_with_retry(_exec)
 
     def query_tracks(
         self,
