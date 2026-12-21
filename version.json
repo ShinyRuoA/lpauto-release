@@ -1,9 +1,9 @@
 {
-  "versionName": "6.2.0",
-  "versionCode": 6002000,
-  "tagName": "v6.2.0",
-  "publishedAt": "2026-12-21T08:27:30Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.2.0/-6.2.0.apk",
-  "sha256": "531865b4118092c0c42462ecc2725d69019d366fdd7ef8780d3c773be96c188e",
-  "updateDescription": "1. 修复单次行程分项能耗双端凭据轮换漏查与过早放弃问题，轨迹回放新增实时驱动/动能回收功率曲线，并修复 2×2 小组件车模显示\n2. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
+  "versionName": "6.2.1",
+  "versionCode": 6002001,
+  "tagName": "v6.2.1",
+  "publishedAt": "2026-12-21T10:56:24Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.2.1/-6.2.1.apk",
+  "sha256": "5bb3772d37274bc19efdaf9d1cd0403dd9d9449205bc8335fd149cc3b5d72de4",
+  "updateDescription": "1. 焕新 App 桌面图标为「暗夜星环 · 光影前脸」高清矢量设计\n2. 修复充电中心「电池预热」开关偶发自动回弹及部分机型预约时段显示不全的问题\n3. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
 }
