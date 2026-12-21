@@ -1338,14 +1338,22 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   async function maybeBackfillMissingTripEc() {
     if (ecBackfillInFlight || !allTrips.length) return;
-    const hasPending = allTrips.some(t =>
-      t.status === "completed" &&
-      t.driver_ec_kwh == null &&
-      t.ac_ec_kwh == null &&
-      t.other_ec_kwh == null &&
-      Number(t.ec_checked_count || 0) < 3 &&
-      Number(t.end_time_ms || 0) > Number(t.start_time_ms || 0)
-    );
+    const nowMs = Date.now();
+    const hasPending = allTrips.some(t => {
+      if (
+        t.status !== "completed" ||
+        t.driver_ec_kwh != null ||
+        t.ac_ec_kwh != null ||
+        t.other_ec_kwh != null
+      ) {
+        return false;
+      }
+      const startMs = Number(t.start_time_ms || 0);
+      const endMs = Number(t.end_time_ms || 0);
+      if (endMs <= startMs || (nowMs - endMs) < 120000) return false;
+      const checked = Number(t.ec_checked_count || 0);
+      return checked < 6 || (checked >= 99 && (nowMs - endMs) < 86400000);
+    });
     if (!hasPending) return;
     ecBackfillInFlight = true;
     try {
@@ -2428,9 +2436,10 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const minRegen = pwrs.length ? Math.min(0, minVal(pwrs)) : 0;
     let peakTxt = "实时曲线";
     if (pwrs.length) {
-      peakTxt = minRegen < -0.5
-        ? ("峰 " + maxDrive.toFixed(1) + " / 回 " + minRegen.toFixed(1) + " kW")
-        : ("峰值 " + maxDrive.toFixed(1) + " kW");
+      const driveTxt = maxDrive >= 0.05 ? ("-" + maxDrive.toFixed(1)) : "0.0";
+      peakTxt = minRegen < -0.3
+        ? ("耗 " + driveTxt + " / 回 +" + Math.abs(minRegen).toFixed(1) + " kW")
+        : ("峰值 " + driveTxt + " kW");
     }
 
     return {
@@ -2496,12 +2505,12 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const innerH = Math.max(1, sh - padY * 2);
     const xOf = idx => padX + (n > 1 ? (idx / (n - 1)) * innerW : innerW * 0.5);
 
-    // 1. 功率面积折线（能量绿 #00C853，含 0 kW 基准虚线区分驱动与动能回收）
+    // 1. 功率面积折线（0 kW 基准虚线上方 = +动能回收，下方 = -行车消耗，与电池收支正负号一致）
     if (currentBatterySummary.hasPower) {
-      let pMin = currentBatterySummary.pwrMin;
-      let pMax = currentBatterySummary.pwrMax;
+      let pMin = Math.min(-1.0, currentBatterySummary.pwrMin);
+      let pMax = Math.max(1.0, currentBatterySummary.pwrMax);
       if (pMax - pMin < 1.0) pMax = pMin + 1.0;
-      const yPwr = val => padY + (1 - (val - pMin) / (pMax - pMin)) * innerH;
+      const yPwr = val => padY + ((val - pMin) / (pMax - pMin)) * innerH;
       const yZero = yPwr(0);
 
       if (pMin < -0.2) {
@@ -3537,9 +3546,12 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       $("dtLiveCurr").textContent = liveA != null ? (liveA.toFixed(1) + " A") : "--";
       const pwrEl = $("dtLivePwr");
       if (liveP != null) {
-        pwrEl.textContent = liveP.toFixed(1) + " kW";
-        pwrEl.classList.toggle("regen", liveP < -0.2);
-        $("livePwr").textContent = liveP.toFixed(1) + " kW";
+        const pwrLedgerTxt = liveP <= -0.3
+          ? ("+" + Math.abs(liveP).toFixed(1) + " kW")
+          : (liveP >= 0.3 ? ("-" + Math.abs(liveP).toFixed(1) + " kW") : "0.0 kW");
+        pwrEl.textContent = pwrLedgerTxt;
+        pwrEl.classList.toggle("regen", liveP <= -0.3);
+        $("livePwr").textContent = pwrLedgerTxt;
       } else {
         pwrEl.textContent = "--";
         pwrEl.classList.remove("regen");

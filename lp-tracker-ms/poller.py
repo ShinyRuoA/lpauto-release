@@ -1365,8 +1365,10 @@ def backfill_pending_trip_energy(
             o_val = round(max(0.0, float(ec.get("other_ec") or 0.0)), 2)
             db.save_trip_energy_composition(tid, d_val, a_val, o_val, settled=True, now_epoch_ms=now_epoch_ms)
             settled += 1
-        else:
+        elif res_code == "100" or (res_code in ("0", "200") and not has_vals):
             db.save_trip_energy_composition(tid, None, None, None, settled=False, now_epoch_ms=now_epoch_ms)
+        else:
+            break
     return {"checked": checked, "settled": settled}
 
 

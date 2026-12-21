@@ -1695,12 +1695,15 @@ class TrackerDatabase:
                     self._sql(
                         """
                         UPDATE trips SET
-                            ec_checked_count = COALESCE(ec_checked_count, 0) + 1,
+                            ec_checked_count = CASE
+                                WHEN COALESCE(ec_checked_count, 0) >= %s THEN 1
+                                ELSE COALESCE(ec_checked_count, 0) + 1
+                            END,
                             ec_checked_at_ms = %s
                         WHERE id = %s
                         """
                     ),
-                    (ts_now, tid),
+                    (self.LEGACY_EC_BLACKLIST_MARKER, ts_now, tid),
                 )
             cur.close()
 
