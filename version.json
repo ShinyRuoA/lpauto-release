@@ -1,9 +1,9 @@
 {
-  "versionName": "6.1.2",
-  "versionCode": 6001002,
-  "tagName": "v6.1.2",
-  "publishedAt": "2026-12-19T15:29:22Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.1.2/-6.1.2.apk",
-  "sha256": "39d09d880cd2c4edef56dd9480299f68408a6cdbd776f8da63cd19e70d67b16a",
-  "updateDescription": "1. 设置页「动态轨迹服务配置」展开态新增云端存储空间状态展示与低空间提醒\n2. 更新内置魔搭创空间部署图文教程，适配新版 Docker 部署向导与排错指引\n3. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
+  "versionName": "6.2.0",
+  "versionCode": 6002000,
+  "tagName": "v6.2.0",
+  "publishedAt": "2026-12-21T08:05:48Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.2.0/-6.2.0.apk",
+  "sha256": "9787c1b4dd145a3f4b4b0cf4fbe55010efe774025ed95a0339b2c8d621e0cd2b",
+  "updateDescription": "1. 修复单次行程分项能耗双端凭据轮换漏查与过早放弃问题，轨迹回放新增实时驱动/动能回收功率曲线，并修复 2×2 小组件车模显示\n2. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
 }
