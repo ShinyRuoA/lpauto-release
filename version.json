@@ -1,9 +1,9 @@
 {
-  "versionName": "6.2.1",
-  "versionCode": 6002001,
-  "tagName": "v6.2.1",
-  "publishedAt": "2026-12-22T01:12:03Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.2.1/-6.2.1.apk",
-  "sha256": "6973a6c0a4d6f10234e30770d2842ac0e807b2540d1c81fdf4c9e70fab228b8e",
-  "updateDescription": "1. 焕新 App 桌面图标为「暗夜星环 · 光影前脸」高清矢量设计\n2. 修复充电中心「电池预热」开关偶发自动回弹及部分机型预约时段显示不全的问题\n3. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
+  "versionName": "6.2.2",
+  "versionCode": 6002002,
+  "tagName": "v6.2.2",
+  "publishedAt": "2026-12-22T04:11:45Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.2.2/-6.2.2.apk",
+  "sha256": "99e5a0f4dc265876f4aecc211fa13432fdd1b37fad2586fb9c4362e8c2412a33",
+  "updateDescription": "1. 焕新空调座舱界面：采用极简几何温控游标刻度尺、空心圆环风量轨与无套娃十字四座矩阵\n2. 统一「余晖石筑」浅色模式首卡胶囊与续航样式，并重构行驶记录未配置轨迹胶囊\n3. 新增高德 Web 服务 Key 应用内配置教程并升级本机加密存储\n4. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
 }
