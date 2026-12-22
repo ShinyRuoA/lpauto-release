@@ -2,8 +2,8 @@
   "versionName": "6.2.1",
   "versionCode": 6002001,
   "tagName": "v6.2.1",
-  "publishedAt": "2026-12-21T10:56:24Z",
+  "publishedAt": "2026-12-22T01:12:03Z",
   "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.2.1/-6.2.1.apk",
-  "sha256": "5bb3772d37274bc19efdaf9d1cd0403dd9d9449205bc8335fd149cc3b5d72de4",
+  "sha256": "6973a6c0a4d6f10234e30770d2842ac0e807b2540d1c81fdf4c9e70fab228b8e",
   "updateDescription": "1. 焕新 App 桌面图标为「暗夜星环 · 光影前脸」高清矢量设计\n2. 修复充电中心「电池预热」开关偶发自动回弹及部分机型预约时段显示不全的问题\n3. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
 }
