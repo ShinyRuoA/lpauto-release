@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="x-leapauto-guide" content="leapauto-amap-web-guide-v1" />
+  <title>离谱汽车 · 高德 Web 服务 Key 配置教程</title>
+  <style>
+    :root { --bg:#f3f4f6; --card:#fff; --inset:#f7f8fa; --text:#202020; --sub:#62666d; --line:#dfe3e8; --good:#00c853; --accent:#303030; }
+    html.dark, body.dark { --bg:#121417; --card:#1b1e23; --inset:rgba(255,255,255,.06); --text:#edf0f3; --sub:#a4aab3; --line:rgba(255,255,255,.14); --accent:#e4e4e4; }
+    * { box-sizing:border-box; } body { margin:0; padding:20px; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; line-height:1.65; }
+    .wrap { max-width:720px; margin:auto; } .hero,.card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:20px; margin-bottom:14px; }
+    h1 { margin:0 0 6px; font-size:24px; } h2 { font-size:18px; margin:0 0 10px; } h3 { font-size:15px; margin:14px 0 5px; }
+    p,li { color:var(--sub); font-size:14px; } ol,ul { padding-left:23px; } .badge { display:inline-block; padding:2px 8px; border-radius:999px; color:var(--good); background:rgba(0,200,83,.12); font-size:12px; font-weight:700; }
+    .step { display:flex; gap:10px; margin:10px 0; } .num { flex:0 0 26px; height:26px; border-radius:50%; display:grid; place-items:center; background:var(--accent); color:var(--bg); font-weight:700; }
+    .inset { background:var(--inset); border:1px solid var(--line); border-radius:12px; padding:12px; margin-top:10px; } code { font-family:Consolas,monospace; color:var(--text); word-break:break-all; }
+    a { color:var(--text); font-weight:700; } .ok { color:var(--good); font-weight:700; }
+  </style>
+</head>
+<body><main class="wrap">
+  <section class="hero"><span class="badge">高德 Web 服务</span><h1>高德 Web 服务 Key 配置教程</h1><p>用于车辆位置逆地理解析、行程起终点地名和实况天气查询。App 不内置公共 Key，请使用你自己的 Web 服务 Key。</p></section>
+  <section class="card"><h2>一、创建专属 Key</h2>
+    <div class="step"><b class="num">1</b><div><b>打开高德开放平台</b><p>访问 <a href="https://lbs.amap.com/" target="_blank">lbs.amap.com</a>，注册或登录高德开放平台账号。</p></div></div>
+    <div class="step"><b class="num">2</b><div><b>进入应用管理</b><p>打开控制台的「应用管理」，点击「创建新应用」，填写应用名称。</p></div></div>
+    <div class="step"><b class="num">3</b><div><b>添加 Web 服务 Key</b><p>在应用中点击「添加 Key」，服务平台选择 <b>Web 服务</b>，提交后复制生成的 Key。</p></div></div>
+    <div class="inset"><b>官方创建说明</b><br/><a href="https://developer.amap.com/api/webservice/create-project-and-key" target="_blank">打开：创建应用和 Web 服务 API Key</a></div>
+  </section>
+  <section class="card"><h2>二、在离谱汽车中保存</h2>
+    <div class="step"><b class="num">1</b><div><b>返回 App 设置页</b><p>进入「我的 → 数据与互联服务 → 高德 Web 服务配置」。</p></div></div>
+    <div class="step"><b class="num">2</b><div><b>粘贴并保存</b><p>将生成的 32 位 Key 粘贴到输入框，点击「保存生效」。App 会在本机加密保存。</p></div></div>
+    <div class="step"><b class="num">3</b><div><b>查看生效状态</b><p>卡片显示「已启用专属 Key」后，车辆位置地址和天气功能会在下一次请求时使用该 Key。</p></div></div>
+    <div class="inset"><span class="ok">✓ 配置格式</span><br/>高德 Web 服务 Key：32 位字符串<br/><code>YOUR_AMAP_WEB_SERVICE_KEY</code></div>
+  </section>
+  <section class="card"><h2>三、Key 会用于什么</h2><ul>
+    <li>将车辆经纬度转换为附近地址、社区或 POI 名称。</li>
+    <li>解析行程记录的起点和终点地名。</li>
+    <li>请求首页车辆位置附近的实况天气。</li>
+  </ul><div class="inset"><b>逆地理编码官方说明</b><br/><a href="https://developer.amap.com/api/webservice/guide/api/georegeo/" target="_blank">打开：地理 / 逆地理编码 Web 服务 API</a></div></section>
+  <section class="card"><h2>四、配置完成后的验证</h2><ol><li>保存后重新打开车辆位置或行驶记录页面。</li><li>车辆有有效坐标时，位置卡片应逐步出现中文地址或附近 POI。</li><li>打开首页天气区域，确认天气信息能够正常加载。</li><li>首次配置后若仍显示旧状态，关闭设置页再重新进入，或手动刷新车况。</li></ol></section>
+</main></body></html>
