@@ -2,8 +2,8 @@
   "versionName": "6.3.0",
   "versionCode": 6003000,
   "tagName": "v6.3.0",
-  "publishedAt": "2026-12-22T11:05:08Z",
+  "publishedAt": "2026-12-22T11:30:36Z",
   "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.3.0/-6.3.0.apk",
-  "sha256": "be6f413abf2bb3a4bcdcfcb81f676fc5ad8466ad7305bdb71dee069bd8fc4d04",
+  "sha256": "cc1f5df86ee68f6a5b21aa476d96d57416d9d331359fa0f1ae5f6a88f2271793",
   "updateDescription": "1. 空调页焕新真 3D 俯视车舱，支持前挡除霜一键开关、方向盘、双耳后视镜及四座通风加热空间直控\n2. 首页「层峦叠嶂」主题新增非雨雪天气远山双雁波浪与盘旋往返动态特效\n3. 优化空调智能冷热判定与预设保态，修复调节风量或循环时误退出预设模式的问题\n4. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
 }
