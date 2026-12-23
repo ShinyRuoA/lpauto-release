@@ -197,7 +197,7 @@ def _first_valid_soc(signal_map: Dict[str, Any], *keys: str) -> Optional[float]:
             continue
         val = _to_float(signal_map.get(key))
         if val is not None and 0.0 <= val <= 100.0:
-            return val
+            return round(val, 1)
     return None
 
 
@@ -252,10 +252,25 @@ def estimate_battery_capacity_kwh(car_type: str = "", has_fuel: bool = False) ->
     if "T03" in t:
         return 41.3
     if "B10" in t:
-        return 28.4 if is_reev else 54.5
+        return 28.4 if is_reev else 56.2
+    if "B01" in t:
+        return 56.2
     if "S01" in t:
         return 35.6
     return 28.4 if is_reev else 67.7
+
+
+def estimate_fuel_tank_liters(car_type: str = "", has_fuel: bool = False) -> float:
+    """按零跑增程车型官方标称油箱容积估算（C16/C10/B10=50.0L，C11/C01=47.0L，纯电=0.0L）。"""
+    t = (car_type or "").strip().upper()
+    if "T03" in t or "S01" in t or "B01" in t:
+        return 0.0
+    is_reev = has_fuel or ("增程" in t) or ("REV" in t) or ("EREV" in t)
+    if not is_reev:
+        return 0.0
+    if "C11" in t or "C01" in t:
+        return 47.0
+    return 50.0
 
 
 def _parse_sentry_mode(value: Any) -> Optional[bool]:
@@ -862,7 +877,17 @@ def parse_telemetry(
     vehicle_state = _to_int(
         signal_map.get("1944") if signal_map.get("1944") is not None else signal_map.get("vehicleState")
     )
-    fuel_soc = _first_valid_soc(signal_map, "3235", "fuelSoc")
+    raw_fuel_soc = _first_valid_soc(signal_map, "3235", "fuelSoc")
+    has_fuel_range_key = any(
+        signal_map.get(k) is not None and str(signal_map.get(k)).strip() not in ("", "--")
+        for k in ("3256", "fuelRangeStandard", "3259", "fuelRangeDynamic")
+    )
+    car_upper = (car_type or "").strip().upper()
+    is_explicit_reev_model = ("增程" in car_upper) or ("REV" in car_upper) or ("EREV" in car_upper)
+    if raw_fuel_soc == 0.0 and not has_fuel_range_key and not is_explicit_reev_model:
+        fuel_soc = None
+    else:
+        fuel_soc = raw_fuel_soc
 
     charge_state = _to_int(
         signal_map.get("1149") if signal_map.get("1149") is not None else signal_map.get("chargeState")

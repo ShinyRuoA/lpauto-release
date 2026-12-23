@@ -281,8 +281,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     background: rgba(0,200,83,0.18); color: var(--accent-green); border: 1px solid rgba(0,200,83,0.45); flex-shrink: 0;
   }
   .trip-meta {
-    display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-sub);
-    font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; font-size: 12px; color: var(--text-sub);
+    font-variant-numeric: tabular-nums;
   }
   .trip-dist { color: #4ade80; font-weight: 600; }
   .empty-hint { padding: 36px 18px; text-align: center; font-size: 12.5px; color: var(--text-muted); line-height: 1.6; }
@@ -335,6 +335,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   .detail-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 10px; margin-bottom: 11px; }
   .metric-lbl { font-size: 11px; color: var(--text-sub); margin-bottom: 2px; white-space: nowrap; }
   .metric-val { font-size: 14.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #dtSocUsed { white-space: normal; line-height: 1.24; word-break: break-word; }
   .bat-section { margin-bottom: 11px; }
   .bat-section.hidden { display: none; }
   .ec-section { margin-bottom: 11px; }
@@ -639,13 +640,13 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div><div class="metric-lbl">时长</div><div id="dtDur" class="metric-val">-- 分钟</div></div>
           <div><div class="metric-lbl">平均速度</div><div id="dtAvgSpd" class="metric-val">-- km/h</div></div>
           <div><div class="metric-lbl">最高速度</div><div id="dtMaxSpd" class="metric-val">-- km/h</div></div>
-          <div><div class="metric-lbl">消耗电量</div><div id="dtSocUsed" class="metric-val">--</div></div>
+          <div><div id="dtEnergyLbl" class="metric-lbl">消耗电量</div><div id="dtSocUsed" class="metric-val">--</div></div>
           <div><div class="metric-lbl">轨迹点</div><div id="dtPts" class="metric-val">--</div></div>
         </div>
 
         <!-- 原厂三项分路能耗构成（行车 / 空调 / 其他 度电与占比条） -->
         <div id="dtEcSection" class="ec-section hidden">
-          <div class="bat-divider"><span>能耗构成</span></div>
+          <div class="bat-divider"><span id="dtEcTitle">能耗构成</span></div>
           <div class="ec-bar-track">
             <div id="dtEcSegDrive" class="ec-seg-drive" style="width:70%;"></div>
             <div id="dtEcSegAc" class="ec-seg-ac" style="width:15%;"></div>
@@ -1040,13 +1041,16 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (!mg) {
         const showYearPrefix = !explicitSingleYear && yr !== curYear;
         const title = (showYearPrefix ? (yr + "年") : "") + pad2(mo) + "月";
-        mg = { ym, year: yr, month: mo, title, count: 0, km: 0, days: [], _byDay: new Map() };
+        mg = { ym, year: yr, month: mo, title, count: 0, km: 0, fuelLiters: 0, days: [], _byDay: new Map() };
         byMonth.set(ym, mg);
         months.push(mg);
       }
       const dist = Number(t.distance_km) || 0;
+      const tripFm = (typeof computeWebTripFuelMetrics === "function") ? computeWebTripFuelMetrics(t) : null;
+      const tripFuel = (tripFm && tripFm.liters > 0) ? tripFm.liters : 0;
       mg.count++;
       mg.km += dist;
+      mg.fuelLiters += tripFuel;
 
       const dk = fmtDateKey(t.start_time_ms);
       let dg = mg._byDay.get(dk);
@@ -1058,13 +1062,15 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           isToday,
           title: isToday ? ("今天 · " + baseDayTitle) : baseDayTitle,
           trips: [],
-          km: 0
+          km: 0,
+          fuelLiters: 0
         };
         mg._byDay.set(dk, dg);
         mg.days.push(dg);
       }
       dg.trips.push(t);
       dg.km += dist;
+      dg.fuelLiters += tripFuel;
     }
     for (const mg of months) { delete mg._byDay; }
     return months;
@@ -1083,10 +1089,63 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const r1 = Math.round((clamped + Number.EPSILON) * 10) / 10;
     return Math.abs(r1).toFixed(1);
   }
+  function resolveWebFuelTankLiters() {
+    const vp = (statusData && statusData.vehicle_profile) || null;
+    if (vp && vp.fuel_tank_liters != null && Number(vp.fuel_tank_liters) >= 10) {
+      return Number(vp.fuel_tank_liters);
+    }
+    const rawModel = String((vp && vp.model) || (statusData && statusData.session && statusData.session.car_type) || "").toUpperCase();
+    if (rawModel.includes("C11") || rawModel.includes("C01")) return 47.0;
+    return 50.0;
+  }
+  function resolveWebBatteryCapacityKwh(hasFuel) {
+    const vp = (statusData && statusData.vehicle_profile) || null;
+    if (vp && vp.battery_capacity_kwh != null && Number(vp.battery_capacity_kwh) >= 10) {
+      return Number(vp.battery_capacity_kwh);
+    }
+    const rawModel = String((vp && vp.model) || (statusData && statusData.session && statusData.session.car_type) || "").toUpperCase();
+    if (rawModel.includes("T03")) return 41.3;
+    if (rawModel.includes("C11") || rawModel.includes("C01")) return hasFuel ? 43.7 : 78.5;
+    if (rawModel.includes("C10")) return hasFuel ? 28.4 : 69.9;
+    if (rawModel.includes("B10") || rawModel.includes("B01")) return hasFuel ? 28.4 : 56.2;
+    return hasFuel ? 28.4 : 67.7;
+  }
+  function computeWebTripFuelMetrics(t) {
+    if (!t || t.start_fuel_soc == null || t.end_fuel_soc == null) return null;
+    const sf = Number(t.start_fuel_soc), ef = Number(t.end_fuel_soc);
+    if (!isFinite(sf) || !isFinite(ef) || sf < 0 || ef < 0) return null;
+    const tankL = resolveWebFuelTankLiters();
+    const hasPiecewiseDrop = t.net_fuel_drop_pct != null && isFinite(Number(t.net_fuel_drop_pct)) && Number(t.net_fuel_drop_pct) >= 0;
+    const pwGain = (t.refueled_gain_pct != null && isFinite(Number(t.refueled_gain_pct))) ? Number(t.refueled_gain_pct) : 0;
+    const rise = ef - sf;
+    const refueled = pwGain >= 3.0 || (!hasPiecewiseDrop && rise >= 3.0);
+    const refueledLiters = pwGain >= 3.0 ? Math.max(0.5, Math.round(((pwGain / 100.0) * tankL) * 10) / 10) : 0;
+    if (!hasPiecewiseDrop && rise >= 3.0) {
+      return { refueled: true, refueledLiters: 0, liters: 0, genRechargedPct: 0, sf, ef };
+    }
+    const drop = hasPiecewiseDrop ? Math.max(0, Number(t.net_fuel_drop_pct)) : Math.max(0, sf - ef);
+    const rawL = (drop / 100.0) * tankL;
+    const liters = rawL >= 0.04 ? Math.max(0.1, Math.round(rawL * 10) / 10) : 0;
+    let genRechargedPct = 0;
+    if (liters > 0 && rawL >= 0.15 && t.start_soc != null && t.end_soc != null) {
+      const sRise = Number(t.end_soc) - Number(t.start_soc);
+      if (isFinite(sRise) && sRise >= 1.5) genRechargedPct = Math.round(sRise * 10) / 10;
+    }
+    return { refueled, refueledLiters, liters, genRechargedPct, sf, ef };
+  }
   function fmtTripSocSpan(startSoc, endSoc) {
     const s = fmtSoc(startSoc);
     const e = fmtSoc(endSoc);
     return (s !== null && e !== null) ? (s + "→" + e + "%") : "";
+  }
+  function fmtReevOrEvTripSocSpan(startSoc, endSoc, fm) {
+    if (fm && (fm.sf > 0 || fm.ef > 0)) {
+      const s = fmtSoc(startSoc);
+      const e = fmtSoc(endSoc);
+      const elecPart = (s !== null && e !== null) ? ("电" + Math.round(Number(s)) + "→" + Math.round(Number(e)) + "% · ") : "";
+      return elecPart + "油" + fm.sf.toFixed(1) + "→" + fm.ef.toFixed(1) + "%";
+    }
+    return fmtTripSocSpan(startSoc, endSoc);
   }
   function fmtSocUsedFallback(startSoc, endSoc) {
     const s = fmtSoc(startSoc);
@@ -2219,6 +2278,9 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const isMonthOpen = autoExpandMode
         ? !transientCollapsedMonths.has(mg.ym)
         : expandedMonths.has(mg.ym);
+      const mhFuelHtml = mg.fuelLiters > 0
+        ? (' · <span style="color:#f59e0b;font-weight:600;">' + mg.fuelLiters.toFixed(1) + 'L</span>')
+        : '';
       htmlParts.push(
         '<div class="month-header" data-ym="' + escHtml(mg.ym) + '">' +
           '<div class="mh-left">' +
@@ -2226,15 +2288,18 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
             '<span>' + escHtml(mg.title) + '</span>' +
             '<span class="mh-badge">' + mg.count + ' 趟</span>' +
           '</div>' +
-          '<div class="mh-right">' + mg.km.toFixed(1) + ' km</div>' +
+          '<div class="mh-right">' + mg.km.toFixed(1) + ' km' + mhFuelHtml + '</div>' +
         '</div>'
       );
       if (!isMonthOpen) continue;
 
       for (const g of mg.days) {
+        const dayFuelHtml = g.fuelLiters > 0
+          ? (' · <span style="color:#f59e0b;font-weight:600;">' + g.fuelLiters.toFixed(1) + 'L</span>')
+          : '';
         htmlParts.push(
           '<div class="day-header"><span class="' + (g.isToday ? 'today-dot' : '') + '">' + escHtml(g.title) + '</span><span>' +
-          g.trips.length + ' 趟 · ' + g.km.toFixed(1) + ' km</span></div>'
+          g.trips.length + ' 趟 · ' + g.km.toFixed(1) + ' km' + dayFuelHtml + '</span></div>'
         );
         for (const t of g.trips) {
           const names = tripDisplayNames(t);
@@ -2243,7 +2308,21 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           const dist = (Number(t.distance_km) || 0).toFixed(1);
           const dur = tripDurationMin(t, nowMs);
           const timeSpan = fmtHHMM(t.start_time_ms) + "–" + (isLive ? "今" : fmtHHMM(t.end_time_ms));
-          const socSpan = fmtTripSocSpan(t.start_soc, t.end_soc);
+          const fm = computeWebTripFuelMetrics(t);
+          const baseSocSpan = fmtTripSocSpan(t.start_soc, t.end_soc);
+          const socSpan = (fm && (fm.sf > 0 || fm.ef > 0))
+            ? fmtReevOrEvTripSocSpan(t.start_soc, t.end_soc, fm)
+            : baseSocSpan;
+          let fuelTag = '';
+          if (fm && fm.liters > 0 && fm.refueled) {
+            const addTxt = fm.refueledLiters >= 0.5 ? ('加油+' + fm.refueledLiters.toFixed(1) + 'L') : '途中有加油';
+            fuelTag = '<span style="color:#f59e0b;font-weight:600;">耗油 ' + fm.liters.toFixed(1) + 'L · ' + addTxt + '</span>';
+          } else if (fm && fm.refueled) {
+            const addTxt = fm.refueledLiters >= 0.5 ? ('途中有加油 +' + fm.refueledLiters.toFixed(1) + 'L') : '途中有加油';
+            fuelTag = '<span style="color:#f59e0b;font-weight:600;">' + addTxt + '</span>';
+          } else if (fm && fm.liters > 0) {
+            fuelTag = '<span style="color:#f59e0b;font-weight:600;">耗油 ' + fm.liters.toFixed(1) + 'L</span>';
+          }
           htmlParts.push(
             '<div class="trip-item' + (isSel ? ' selected' : '') + '" data-tid="' + t.id + '">' +
               '<div class="trip-route">' +
@@ -2256,6 +2335,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
                 '<span>' + timeSpan + '</span>' +
                 '<span class="trip-dist">' + dist + ' km</span>' +
                 '<span>' + dur + ' 分钟</span>' +
+                (fuelTag ? fuelTag : '') +
                 (socSpan ? '<span>' + socSpan + '</span>' : '') +
               '</div>' +
             '</div>'
@@ -2638,15 +2718,40 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const durHours = Math.max(1 / 60, (effEndMs - trip.start_time_ms) / 3600000);
     const avgSpd = dist > 0 ? Math.round(dist / durHours) : 0;
     const maxSpd = Math.round(Number(trip.max_speed_kmh) || 0);
-    let socTxt = "--";
+    let socHtml = "--";
+    let energyLabelTxt = "消耗电量";
+    let netBatteryKwhForNote = 0;
     const hasEc = trip.driver_ec_kwh != null || trip.ac_ec_kwh != null || trip.other_ec_kwh != null;
-    if (hasEc) {
+    const fm = computeWebTripFuelMetrics(trip);
+    if (fm && fm.liters > 0) {
+      energyLabelTxt = "本次能耗";
+      const avgFuel = dist > 0 ? Math.min(dist < 2.0 ? 15.0 : 99.0, (fm.liters / dist) * 100) : 0;
+      const rateSub = avgFuel > 0 ? ('<div style="font-size:10px;font-weight:500;opacity:0.74;margin-top:1px;">' + avgFuel.toFixed(1) + 'L/百' + (fm.refueled ? (fm.refueledLiters >= 0.5 ? (' · +' + fm.refueledLiters.toFixed(1) + 'L油') : ' · 加油') : '') + '</div>') : '';
+      if (fm.genRechargedPct >= 1.5) {
+        socHtml = '<span style="color:#f59e0b;">' + fm.liters.toFixed(1) + 'L</span> <span style="color:#00c853;font-size:11px;">反充+' + fm.genRechargedPct.toFixed(1) + '%</span>' + rateSub;
+      } else if (trip.start_soc != null && trip.end_soc != null) {
+        const sDrop = Math.max(0, Number(trip.start_soc) - Number(trip.end_soc));
+        const netKwh = Math.round(((sDrop / 100.0) * resolveWebBatteryCapacityKwh(true)) * 10) / 10;
+        netBatteryKwhForNote = netKwh;
+        socHtml = '<span style="color:#f59e0b;">' + fm.liters.toFixed(1) + 'L</span>' +
+          (netKwh > 0 ? (' + <span style="color:#00c853;">' + netKwh.toFixed(1) + '度</span>') : '') + rateSub;
+      } else {
+        socHtml = '<span style="color:#f59e0b;">' + fm.liters.toFixed(1) + 'L</span>' + rateSub;
+      }
+    } else if (fm && fm.refueled) {
+      energyLabelTxt = "本次能耗";
+      const baseElec = hasEc
+        ? ((Math.max(0, Number(trip.driver_ec_kwh) || 0) + Math.max(0, Number(trip.ac_ec_kwh) || 0) + Math.max(0, Number(trip.other_ec_kwh) || 0)).toFixed(1) + " kWh")
+        : fmtSocUsedFallback(trip.start_soc, trip.end_soc);
+      const addSub = fm.refueledLiters >= 0.5 ? ('加油 +' + fm.refueledLiters.toFixed(1) + 'L') : '途中有加油';
+      socHtml = escHtml(baseElec) + '<div style="font-size:10.2px;color:#f59e0b;font-weight:600;margin-top:1px;">' + addSub + '</div>';
+    } else if (hasEc) {
       const sumEc = Math.max(0, Number(trip.driver_ec_kwh) || 0) +
         Math.max(0, Number(trip.ac_ec_kwh) || 0) +
         Math.max(0, Number(trip.other_ec_kwh) || 0);
-      socTxt = sumEc.toFixed(1) + " kWh";
+      socHtml = escHtml(sumEc.toFixed(1) + " kWh");
     } else if (trip.start_soc != null && trip.end_soc != null) {
-      socTxt = fmtSocUsedFallback(trip.start_soc, trip.end_soc);
+      socHtml = escHtml(fmtSocUsedFallback(trip.start_soc, trip.end_soc));
     }
     $("dtTitle").textContent = (trip.status === "active" ? "正在行驶中 · " : "") + fmtHHMM(trip.start_time_ms) + " 的行程";
     $("dtRoute").textContent = names.s + " → " + names.e;
@@ -2654,7 +2759,8 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     $("dtDur").textContent = durMin + " 分钟";
     $("dtAvgSpd").textContent = avgSpd + " km/h";
     $("dtMaxSpd").textContent = maxSpd + " km/h";
-    $("dtSocUsed").textContent = socTxt;
+    if ($("dtEnergyLbl")) $("dtEnergyLbl").textContent = energyLabelTxt;
+    $("dtSocUsed").innerHTML = socHtml;
     $("dtPts").textContent = String(trip.point_count || currentPoints.length || 0);
 
     const ecSec = $("dtEcSection");
@@ -2663,6 +2769,11 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const aKwh = Math.max(0, Number(trip.ac_ec_kwh) || 0);
       const oKwh = Math.max(0, Number(trip.other_ec_kwh) || 0);
       const sumKwh = dKwh + aKwh + oKwh;
+      if ($("dtEcTitle")) {
+        $("dtEcTitle").textContent = (fm && fm.liters > 0 && sumKwh > netBatteryKwhForNote + 0.35)
+          ? ("整车电驱负载构成（共 " + sumKwh.toFixed(1) + " kWh，含增程发电）")
+          : "能耗构成";
+      }
       $("dtEcDriveVal").textContent = dKwh.toFixed(1) + " kWh";
       $("dtEcAcVal").textContent = aKwh.toFixed(1) + " kWh";
       $("dtEcOtherVal").textContent = oKwh.toFixed(1) + " kWh";
@@ -3530,7 +3641,15 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     $("liveSpd").textContent = spd + " km/h";
     const socVal = lerpNullable(p0, p1, "soc", f);
     const socFmt = fmtSoc(socVal);
-    const soc = socFmt !== null ? (socFmt + "%") : "--%";
+    const trackHasPositiveFuel = currentPoints.some(pt => pt.fuel_soc != null && isFinite(Number(pt.fuel_soc)) && Number(pt.fuel_soc) > 0);
+    const fuelVal = trackHasPositiveFuel ? lerpNullable(p0, p1, "fuel_soc", f) : null;
+    const fuelFmt = fuelVal != null ? fmtSoc(fuelVal) : null;
+    let soc = socFmt !== null ? (socFmt + "%") : "--%";
+    if (fuelFmt !== null && socFmt !== null) {
+      soc = "电" + socFmt + "%·油" + fuelFmt + "%";
+    } else if (fuelFmt !== null) {
+      soc = "油" + fuelFmt + "%";
+    }
     $("liveSoc").textContent = soc;
     $("btnPlay").textContent = playing ? "⏸" : "▶";
     $("dtInlinePlayBtn").textContent = playing ? "暂停" : "回放";

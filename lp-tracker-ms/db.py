@@ -32,6 +32,69 @@ except ImportError:  # pragma: no cover - 本地无 psycopg 时仅跑 sqlite 单
     dict_row = None  # type: ignore
 
 
+def compute_piecewise_fuel_ledger(
+    fuel_series: List[Any],
+    refuel_step_threshold_pct: float = 3.0,
+) -> Tuple[Optional[float], Optional[float]]:
+    """沿单趟行程逐点 0.1% 油量序列分段剥离『加油正向阶跃』与『真实行车耗油下降』：
+    - 坡道停车液位微幅晃动（< 3.0%）不会误判为加油；
+    - 进加油站补油（油量相对当前段谷底上升 >= 3.0%）时：
+      真实总掉油百分比 = 加油前行驶净掉油 (anchor -> valley) + 加油后继续行驶净掉油 (peak -> end)；
+      补油上升百分比 = peak - valley（支持单趟行程多次加油）；
+    - 返回 `(net_fuel_drop_pct, refueled_gain_pct)`，无足够有效点时返回 `(None, None)`。
+    """
+    pts: List[float] = []
+    for raw in fuel_series:
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if v == v and 0.0 <= v <= 100.0:
+            pts.append(round(v, 1))
+    if len(pts) < 2:
+        return None, None
+
+    seg_anchor = pts[0]
+    seg_low = pts[0]
+    in_refuel = False
+    refuel_valley = pts[0]
+    refuel_peak = pts[0]
+    total_burn = 0.0
+    total_refuel = 0.0
+
+    for f in pts[1:]:
+        if not in_refuel:
+            if f < seg_low:
+                seg_low = f
+            elif (f - seg_low) >= refuel_step_threshold_pct:
+                total_burn += max(0.0, seg_anchor - seg_low)
+                in_refuel = True
+                refuel_valley = seg_low
+                refuel_peak = f
+        else:
+            if f >= refuel_peak - 0.3:
+                if f > refuel_peak:
+                    refuel_peak = f
+            else:
+                total_refuel += max(0.0, refuel_peak - refuel_valley)
+                in_refuel = False
+                seg_anchor = refuel_peak
+                seg_low = f
+
+    last_f = pts[-1]
+    if in_refuel:
+        total_refuel += max(0.0, refuel_peak - refuel_valley)
+        total_burn += max(0.0, refuel_peak - last_f)
+    else:
+        total_burn += max(0.0, seg_anchor - last_f)
+
+    net_drop = round(max(0.0, total_burn), 1)
+    refuel_gain = round(total_refuel, 1) if total_refuel >= refuel_step_threshold_pct else None
+    return net_drop, refuel_gain
+
+
 def normalize_database_url(raw: str) -> str:
     """容错清洗环境变量：去掉误复制的 KEY= 前缀及首尾引号。"""
     cleaned = (raw or "").strip()
@@ -102,6 +165,8 @@ POSTGRES_DDL = [
         end_soc DOUBLE PRECISION,
         start_fuel_soc DOUBLE PRECISION,
         end_fuel_soc DOUBLE PRECISION,
+        net_fuel_drop_pct DOUBLE PRECISION,
+        refueled_gain_pct DOUBLE PRECISION,
         start_location TEXT,
         end_location TEXT,
         driver_ec_kwh DOUBLE PRECISION,
@@ -132,7 +197,8 @@ POSTGRES_DDL = [
         current_a DOUBLE PRECISION,
         battery_temp_c DOUBLE PRECISION,
         interior_temp_c DOUBLE PRECISION,
-        thermal_active INTEGER
+        thermal_active INTEGER,
+        fuel_soc DOUBLE PRECISION
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_trips_vin_start ON trips (vin, start_time_ms DESC)",
@@ -140,6 +206,8 @@ POSTGRES_DDL = [
     "CREATE INDEX IF NOT EXISTS idx_track_points_vin_ts ON track_points (vin, ts_ms ASC)",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS start_fuel_soc DOUBLE PRECISION",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS end_fuel_soc DOUBLE PRECISION",
+    "ALTER TABLE trips ADD COLUMN IF NOT EXISTS net_fuel_drop_pct DOUBLE PRECISION",
+    "ALTER TABLE trips ADD COLUMN IF NOT EXISTS refueled_gain_pct DOUBLE PRECISION",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS start_location TEXT",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS end_location TEXT",
     "ALTER TABLE trips ADD COLUMN IF NOT EXISTS driver_ec_kwh DOUBLE PRECISION",
@@ -152,6 +220,7 @@ POSTGRES_DDL = [
     "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS battery_temp_c DOUBLE PRECISION",
     "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS interior_temp_c DOUBLE PRECISION",
     "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS thermal_active INTEGER",
+    "ALTER TABLE track_points ADD COLUMN IF NOT EXISTS fuel_soc DOUBLE PRECISION",
     """
     CREATE TABLE IF NOT EXISTS charge_cycles (
         id BIGSERIAL PRIMARY KEY,
@@ -277,6 +346,8 @@ SQLITE_DDL = [
         end_soc REAL,
         start_fuel_soc REAL,
         end_fuel_soc REAL,
+        net_fuel_drop_pct REAL,
+        refueled_gain_pct REAL,
         start_location TEXT,
         end_location TEXT,
         driver_ec_kwh REAL,
@@ -307,7 +378,8 @@ SQLITE_DDL = [
         current_a REAL,
         battery_temp_c REAL,
         interior_temp_c REAL,
-        thermal_active INTEGER
+        thermal_active INTEGER,
+        fuel_soc REAL
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_trips_vin_start ON trips (vin, start_time_ms DESC)",
@@ -588,6 +660,10 @@ class TrackerDatabase:
                     cur.execute("ALTER TABLE trips ADD COLUMN start_fuel_soc REAL")
                 if "end_fuel_soc" not in cols:
                     cur.execute("ALTER TABLE trips ADD COLUMN end_fuel_soc REAL")
+                if "net_fuel_drop_pct" not in cols:
+                    cur.execute("ALTER TABLE trips ADD COLUMN net_fuel_drop_pct REAL")
+                if "refueled_gain_pct" not in cols:
+                    cur.execute("ALTER TABLE trips ADD COLUMN refueled_gain_pct REAL")
                 if "start_location" not in cols:
                     cur.execute("ALTER TABLE trips ADD COLUMN start_location TEXT")
                 if "end_location" not in cols:
@@ -618,12 +694,50 @@ class TrackerDatabase:
                     cur.execute("ALTER TABLE track_points ADD COLUMN interior_temp_c REAL")
                 if "thermal_active" not in pt_cols:
                     cur.execute("ALTER TABLE track_points ADD COLUMN thermal_active INTEGER")
+                if "fuel_soc" not in pt_cols:
+                    cur.execute("ALTER TABLE track_points ADD COLUMN fuel_soc REAL")
             cur.close()
 
         self._run_with_retry(_exec)
         self.repair_polluted_trip_times()
         self.repair_zero_distance_short_trips()
         self.repair_missing_parked_drains_from_trips()
+        self.repair_missing_piecewise_fuel_ledgers()
+
+    def repair_missing_piecewise_fuel_ledgers(self) -> int:
+        """启动时对存在途中加油跳升（end_fuel_soc - start_fuel_soc >= 3.0）且尚未回填分段油耗的已完成行程做一次轻量幂等回填。"""
+        def _exec(conn: Any) -> int:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql(
+                    """
+                    SELECT id FROM trips
+                    WHERE status = 'completed'
+                      AND net_fuel_drop_pct IS NULL
+                      AND start_fuel_soc IS NOT NULL
+                      AND end_fuel_soc IS NOT NULL
+                      AND (end_fuel_soc - start_fuel_soc) >= 3.0
+                    LIMIT 200
+                    """
+                )
+            )
+            cand_ids = [int(r["id"]) for r in cur.fetchall()]
+            fixed = 0
+            for tid in cand_ids:
+                nd, rg = self._recompute_trip_fuel_ledger_in_tx(cur, tid)
+                if nd is not None or rg is not None:
+                    cur.execute(
+                        self._sql("UPDATE trips SET net_fuel_drop_pct = %s, refueled_gain_pct = %s WHERE id = %s"),
+                        (nd, rg, tid),
+                    )
+                    fixed += 1
+            cur.close()
+            return fixed
+
+        try:
+            return self._run_with_retry(_exec)
+        except Exception:
+            return 0
 
     def compute_gps_track_distance_km(self, trip_id: int, max_jump_km: float = 15.0) -> float:
         """基于已记录轨迹点计算单趟行程的真实 GPS 累计轨迹长度（km）。"""
@@ -1096,8 +1210,8 @@ class TrackerDatabase:
                         """
                         INSERT INTO track_points (
                             trip_id, vin, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system,
-                            voltage_v, current_a, battery_temp_c, interior_temp_c, thermal_active
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            voltage_v, current_a, battery_temp_c, interior_temp_c, thermal_active, fuel_soc
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                         """
                     ),
                     (
@@ -1116,6 +1230,7 @@ class TrackerDatabase:
                         initial_point.min_battery_temp_c,
                         initial_point.interior_temp_c,
                         init_thermal,
+                        initial_point.fuel_soc,
                     ),
                 )
             cur.close()
@@ -1167,6 +1282,7 @@ class TrackerDatabase:
                     "battery_temp_c": initial_point.min_battery_temp_c,
                     "interior_temp_c": initial_point.interior_temp_c,
                     "thermal_active": init_thermal,
+                    "fuel_soc": initial_point.fuel_soc,
                 }
             else:
                 self._last_point_by_trip_id[created_id] = None
@@ -1188,6 +1304,24 @@ class TrackerDatabase:
             else (0 if sample.battery_thermal_active is False else None)
         )
 
+        tid = int(trip_id)
+        need_live_fuel_ledger = False
+        if sample.fuel_soc is not None:
+            with self._lock:
+                prev_pt = self._last_point_by_trip_id.get(tid)
+                prev_f = prev_pt.get("fuel_soc") if prev_pt else None
+                act_t = self._active_trip_by_vin.get(sample.vin)
+                s_f = act_t.get("start_fuel_soc") if act_t else None
+                already_refueled = bool(act_t and act_t.get("refueled_gain_pct"))
+            if (
+                already_refueled
+                or (prev_f is not None and sample.fuel_soc > float(prev_f) + 0.5)
+                or (s_f is not None and sample.fuel_soc >= float(s_f) + 2.5)
+            ):
+                need_live_fuel_ledger = True
+
+        live_ledger_holder: List[Optional[float]] = [None, None]
+
         def _exec(conn: Any) -> None:
             cur = conn.cursor()
             cur.execute(
@@ -1195,8 +1329,8 @@ class TrackerDatabase:
                     """
                     INSERT INTO track_points (
                         trip_id, vin, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system,
-                        voltage_v, current_a, battery_temp_c, interior_temp_c, thermal_active
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        voltage_v, current_a, battery_temp_c, interior_temp_c, thermal_active, fuel_soc
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """
                 ),
                 (
@@ -1215,6 +1349,7 @@ class TrackerDatabase:
                     sample.min_battery_temp_c,
                     sample.interior_temp_c,
                     thermal_int,
+                    sample.fuel_soc,
                 ),
             )
             cur.execute(
@@ -1260,10 +1395,18 @@ class TrackerDatabase:
                     trip_id,
                 ),
             )
+            if need_live_fuel_ledger:
+                nd, rg = self._recompute_trip_fuel_ledger_in_tx(cur, tid, override_end_fuel=sample.fuel_soc)
+                live_ledger_holder[0] = nd
+                live_ledger_holder[1] = rg
+                if nd is not None or rg is not None:
+                    cur.execute(
+                        self._sql("UPDATE trips SET net_fuel_drop_pct = %s, refueled_gain_pct = %s WHERE id = %s"),
+                        (nd, rg, tid),
+                    )
             cur.close()
 
         self._run_with_retry(_exec)
-        tid = int(trip_id)
         with self._lock:
             self._last_point_by_trip_id[tid] = {
                 "trip_id": tid,
@@ -1281,6 +1424,7 @@ class TrackerDatabase:
                 "battery_temp_c": sample.min_battery_temp_c,
                 "interior_temp_c": sample.interior_temp_c,
                 "thermal_active": thermal_int,
+                "fuel_soc": sample.fuel_soc,
             }
             cached_trip = self._active_trip_by_vin.get(sample.vin)
             if cached_trip is not None and int(cached_trip.get("id") or 0) == tid:
@@ -1306,6 +1450,11 @@ class TrackerDatabase:
                     updated["start_fuel_soc"] = sample.fuel_soc
                 if sample.fuel_soc is not None:
                     updated["end_fuel_soc"] = sample.fuel_soc
+                if need_live_fuel_ledger:
+                    if live_ledger_holder[0] is not None:
+                        updated["net_fuel_drop_pct"] = live_ledger_holder[0]
+                    if live_ledger_holder[1] is not None:
+                        updated["refueled_gain_pct"] = live_ledger_holder[1]
                 updated["max_speed_kmh"] = max(float(updated.get("max_speed_kmh") or 0.0), speed_val)
                 updated["point_count"] = int(updated.get("point_count") or 0) + 1
                 updated["updated_at_ms"] = ts_now
@@ -1322,6 +1471,7 @@ class TrackerDatabase:
     ) -> bool:
         """在无新轨迹点写入（如地库无 GPS 或驻车冷却期电量/里程收敛）时，按需轻量刷新 active 行程终点遥测。"""
         tid = int(trip_id)
+        need_stationary_fuel_ledger = False
         with self._lock:
             cached_trip = self._active_trip_by_vin.get(vin)
             if cached_trip is not None and int(cached_trip.get("id") or 0) == tid:
@@ -1331,8 +1481,18 @@ class TrackerDatabase:
                 same_fuel = end_fuel_soc is None or cached_trip.get("end_fuel_soc") == end_fuel_soc
                 if same_mileage and same_soc and same_dist and same_fuel:
                     return False
+                if end_fuel_soc is not None:
+                    prev_ef = cached_trip.get("end_fuel_soc")
+                    s_ef = cached_trip.get("start_fuel_soc")
+                    if (
+                        cached_trip.get("refueled_gain_pct")
+                        or (prev_ef is not None and end_fuel_soc > float(prev_ef) + 0.5)
+                        or (s_ef is not None and end_fuel_soc >= float(s_ef) + 2.5)
+                    ):
+                        need_stationary_fuel_ledger = True
 
         ts_now = now_ms()
+        stationary_ledger: List[Optional[float]] = [None, None]
 
         def _exec(conn: Any) -> None:
             cur = conn.cursor()
@@ -1358,6 +1518,15 @@ class TrackerDatabase:
                     tid,
                 ),
             )
+            if need_stationary_fuel_ledger:
+                nd, rg = self._recompute_trip_fuel_ledger_in_tx(cur, tid, override_end_fuel=end_fuel_soc)
+                stationary_ledger[0] = nd
+                stationary_ledger[1] = rg
+                if nd is not None or rg is not None:
+                    cur.execute(
+                        self._sql("UPDATE trips SET net_fuel_drop_pct = %s, refueled_gain_pct = %s WHERE id = %s AND status = 'active'"),
+                        (nd, rg, tid),
+                    )
             cur.close()
 
         self._run_with_retry(_exec)
@@ -1373,9 +1542,41 @@ class TrackerDatabase:
                     updated["end_fuel_soc"] = end_fuel_soc
                 if distance_km is not None:
                     updated["distance_km"] = distance_km
+                if need_stationary_fuel_ledger:
+                    if stationary_ledger[0] is not None:
+                        updated["net_fuel_drop_pct"] = stationary_ledger[0]
+                    if stationary_ledger[1] is not None:
+                        updated["refueled_gain_pct"] = stationary_ledger[1]
                 updated["updated_at_ms"] = ts_now
                 self._active_trip_by_vin[vin] = updated
         return True
+
+    def _recompute_trip_fuel_ledger_in_tx(
+        self,
+        cur: Any,
+        trip_id: int,
+        override_end_fuel: Optional[float] = None,
+    ) -> Tuple[Optional[float], Optional[float]]:
+        cur.execute(self._sql("SELECT start_fuel_soc, end_fuel_soc FROM trips WHERE id = %s"), (trip_id,))
+        t_row = cur.fetchone()
+        if not t_row:
+            return None, None
+        s_fuel = t_row["start_fuel_soc"]
+        e_fuel = override_end_fuel if override_end_fuel is not None else t_row["end_fuel_soc"]
+        cur.execute(
+            self._sql(
+                "SELECT fuel_soc FROM track_points WHERE trip_id = %s AND fuel_soc IS NOT NULL ORDER BY ts_ms ASC, id ASC"
+            ),
+            (trip_id,),
+        )
+        pt_fuels = [r["fuel_soc"] for r in cur.fetchall()]
+        samples: List[Any] = []
+        if s_fuel is not None:
+            samples.append(s_fuel)
+        samples.extend(pt_fuels)
+        if e_fuel is not None:
+            samples.append(e_fuel)
+        return compute_piecewise_fuel_ledger(samples)
 
     def complete_trip(
         self,
@@ -1390,6 +1591,9 @@ class TrackerDatabase:
 
         def _exec(conn: Any) -> None:
             cur = conn.cursor()
+            net_drop, refuel_gain = self._recompute_trip_fuel_ledger_in_tx(
+                cur, int(trip_id), override_end_fuel=end_fuel_soc
+            )
             cur.execute(
                 self._sql(
                     """
@@ -1399,6 +1603,8 @@ class TrackerDatabase:
                         end_mileage = COALESCE(%s, end_mileage),
                         end_soc = COALESCE(%s, end_soc),
                         end_fuel_soc = COALESCE(%s, end_fuel_soc),
+                        net_fuel_drop_pct = COALESCE(%s, net_fuel_drop_pct),
+                        refueled_gain_pct = COALESCE(%s, refueled_gain_pct),
                         distance_km = CASE WHEN %s IS NOT NULL THEN %s ELSE distance_km END,
                         updated_at_ms = %s
                     WHERE id = %s
@@ -1410,6 +1616,8 @@ class TrackerDatabase:
                     end_mileage,
                     end_soc,
                     end_fuel_soc,
+                    net_drop,
+                    refuel_gain,
                     distance_km,
                     distance_km,
                     ts_now,
@@ -1811,9 +2019,9 @@ class TrackerDatabase:
 
         select_cols = (
             "trip_id, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system, "
-            "voltage_v, current_a, battery_temp_c, interior_temp_c, thermal_active"
+            "voltage_v, current_a, battery_temp_c, interior_temp_c, thermal_active, fuel_soc"
         )
-        optional_battery_cols = ("voltage_v", "current_a", "battery_temp_c", "interior_temp_c", "thermal_active")
+        optional_battery_cols = ("voltage_v", "current_a", "battery_temp_c", "interior_temp_c", "thermal_active", "fuel_soc")
 
         def _exec(conn: Any) -> List[Dict[str, Any]]:
             cur = conn.cursor()
