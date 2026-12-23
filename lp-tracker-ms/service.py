@@ -13,8 +13,8 @@ from db import TrackerDatabase
 from leap_client import LeapClient, LeapSession
 from poller import BackgroundTrackPoller
 
-TRACKER_SERVICE_VERSION = "6.0.6"
-TRACKER_SERVICE_VERSION_CODE = 6_000_006
+TRACKER_SERVICE_VERSION = "6.0.7"
+TRACKER_SERVICE_VERSION_CODE = 6_000_007
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
