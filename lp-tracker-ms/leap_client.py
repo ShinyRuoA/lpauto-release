@@ -27,8 +27,9 @@ GLOBAL_HOST = "https://app-gw-global-master.leapmotor.com"
 DRIVING_RECORD_HOST = "https://appgateway.leapmotor.com"
 LAST_WEEK_EC_PATH = "/carownerservice/v3/api/drivingrecord/getLastweekEC"
 
-DEFAULT_APP_VERSION = "1.23.05"
+DEFAULT_APP_VERSION = "1.23.08"
 DEFAULT_SUB_VERSION = "3.24.5-1"
+DEFAULT_OKHTTP_UA = "okhttp/4.9.3"
 
 DEFAULT_PUBLIC_KEY = (
     "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDHUIQKhkwNqJFTZPe98mC1lmpbY9r/"
@@ -710,7 +711,9 @@ class LeapSession:
             selected_car_type=str(data.get("selectedCarType") or ""),
             selected_nickname=str(data.get("selectedNickname") or ""),
             route=RouteData.from_dict(route_raw) if isinstance(route_raw, dict) else None,
-            app_version=DEFAULT_APP_VERSION if str(data.get("appVersion") or "") in ("", "1.23.00") else str(data.get("appVersion")),
+            app_version=DEFAULT_APP_VERSION
+            if str(data.get("appVersion") or "") in ("", "1.23.00", "1.23.05")
+            else str(data.get("appVersion")),
             sub_version=str(data.get("subVersion") or DEFAULT_SUB_VERSION),
             vehicles=list(data.get("vehicles") or []),
         )
@@ -1141,6 +1144,7 @@ class LeapClient:
     ):
         self.session = session
         self.http = http_session or requests.Session()
+        self.http.headers["User-Agent"] = DEFAULT_OKHTTP_UA
         self.timeout_sec = timeout_sec
         self.on_session_updated = on_session_updated
 
@@ -1150,7 +1154,7 @@ class LeapClient:
 
     def old_app_headers(self, with_token: bool = True) -> Dict[str, str]:
         headers = {
-            "User-Agent": "okhttp/4.9.3",
+            "User-Agent": DEFAULT_OKHTTP_UA,
             "APPPlatform": "Android",
             "APPVersion": self.session.app_version,
             "APPImei": self.session.device_id,
@@ -1203,6 +1207,7 @@ class LeapClient:
             or (self.session.old_auth.account_id if self.session.old_auth else "")
         )
         headers = {
+            "User-Agent": DEFAULT_OKHTTP_UA,
             "source": "leapmotor",
             "channel": "1",
             "acceptLanguage": "zh-CN",

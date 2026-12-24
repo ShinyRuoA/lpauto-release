@@ -1,23 +1,23 @@
 {
-  "latestVersion": "6.3.3",
-  "latestVersionCode": 6003003,
+  "latestVersion": "6.3.4",
+  "latestVersionCode": 6003004,
   "requiresDockerRebuild": false,
-  "summary": "新增魔搭每 30 分钟自动检测 GitHub 无感热更新、离车供电 30 分钟结单缓冲、早出防漏点 20s 临战快采与 Web 脱敏采集诊断日志",
+  "summary": "修复新网关车况查询被阿里云盾 WAF 拦截 HTTP 405 问题，并对齐零跑官方 App 协议版本至 1.23.08",
   "highlights": [
-    "新增每 30 分钟自动检测 GitHub 最新版无感热更新（逐文件 SHA-256 校验、驻车空闲 0.5s 切换与异常自动回滚）",
-    "挂 P 挡离车供电缓冲升至 30 分钟（停稳电量快照防虚高、插枪秒结单），夜间窗口收窄至 00:30-05:00 且解锁/开门/开空调切 20s 快采",
-    "Web 工作台与行程详情新增「采集诊断日志」一键脱敏复制与 .log 导出（不含经纬度与完整 VIN）"
+    "修复新网关查询漏带 OkHttp User-Agent 被阿里云盾 WAF 拦截返回 HTTP 405 (query) 的问题",
+    "对齐零跑官方 App 协议版本号至 1.23.08，已持久化会话加载时自动无感升级版本号",
+    "保留每 30 分钟自动从 GitHub 热更新、30 分钟离车供电结单缓冲、20s 临战快采与脱敏诊断日志"
   ],
   "files": {
     "app.py": "0af5ddd5404b013a85efb72c0c144c71c3d8da1074a2e52a3f046a4a064edab4",
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
     "db.py": "844532d271616a553cdcbe049eb96634ceb93707e007da251ef559b014769b5e",
     "guide.html": "c70ca640eec4e9ccb538becbd2030e4f875b85bde4a2dd92c39ceb77d832755e",
-    "leap_client.py": "bee185e3709d74a2f2402bee636b6f674142436c334bb659ee6db4946ef6ca34",
+    "leap_client.py": "e69d9059a6e1c0c0a09493ba5f402ac60d1f115ff0e9824adb7ae451c2ec1c1a",
     "ota_updater.py": "e3d63bb1cf7210a03e210a59714edfacaf2fbb609854682332750c377b752ee0",
     "poller.py": "5d84b71fae1fa6897e417c0ca53fd5cff668883da935059f7649ead30755f302",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "540a7c764b208dfde2408a00429e2300e5483e4b7818c81ed7368ea2f10126a6",
+    "service.py": "bc5641d66094bc469228b4341958e22ddf41060aea9a2c37598dc74f479031c0",
     "web_ui.py": "075a5ff28ac184bc795400308e7f96232b09c201b47133f8acd6f426a71f7b3a"
   }
 }
