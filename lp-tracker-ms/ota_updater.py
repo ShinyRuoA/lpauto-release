@@ -699,11 +699,17 @@ class OtaUpdateManager:
                 self._remote_version_code = remote_code
                 self._remote_summary = remote_sum
 
-            if remote_code <= self.current_version_code:
+            if remote_code == self.current_version_code:
                 with self._lock:
                     self._state = "up_to_date"
-                    self._message = f"当前 v{self.current_version} 已是最新（与 GitHub v{remote_ver} 一致）"
+                    self._message = f"当前 v{self.current_version} 已是最新（与远端清单 v{remote_ver} 一致）"
                 return {**self.status_snapshot(), "ok": True, "action": "up_to_date"}
+
+            if remote_code < self.current_version_code:
+                with self._lock:
+                    self._state = "remote_manifest_stale"
+                    self._message = f"远端清单缓存落后（读取到 v{remote_ver}，当前运行 v{self.current_version}），暂无法确认是否有更新版本"
+                return {**self.status_snapshot(), "ok": True, "action": "remote_manifest_stale"}
 
             persisted = load_ota_state(self.ota_root_dir)
             blocked_codes = {int(x) for x in (persisted.get("blocked_version_codes") or []) if str(x).isdigit()}

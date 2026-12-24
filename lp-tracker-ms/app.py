@@ -421,6 +421,12 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
     def api_update_ota_config(req: OtaConfigRequest) -> Dict[str, Any]:
         return service.update_ota_config(enabled=req.enabled)
 
+    @app.post("/api/diag/gateway-probe", dependencies=[Depends(require_secret)])
+    def api_gateway_probe() -> Dict[str, Any]:
+        from leap_client import LeapClient
+
+        return LeapClient.probe_gateway_reachability()
+
     app.state.tracker_service = service
     return app
 

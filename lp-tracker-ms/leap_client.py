@@ -13,9 +13,6 @@ import math
 import os
 import random
 import re
-import shutil
-import ssl
-import subprocess
 import time
 import urllib.parse
 import uuid
@@ -24,7 +21,6 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
-from requests.adapters import HTTPAdapter
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
@@ -37,59 +33,13 @@ DEFAULT_APP_VERSION = "1.23.08"
 DEFAULT_SUB_VERSION = "3.24.5-1"
 DEFAULT_OKHTTP_UA = "okhttp/4.9.3"
 
-# 对齐 Android OkHttp 4.x MODERN_TLS 密码套件顺序，规避云机房 IP 下阿里云盾 WAF 识别 Python 默认 OpenSSL 握手特征
-OKHTTP_MODERN_TLS_CIPHERS = ":".join(
-    [
-        "ECDHE-ECDSA-AES128-GCM-SHA256",
-        "ECDHE-RSA-AES128-GCM-SHA256",
-        "ECDHE-ECDSA-AES256-GCM-SHA384",
-        "ECDHE-RSA-AES256-GCM-SHA384",
-        "ECDHE-ECDSA-CHACHA20-POLY1305",
-        "ECDHE-RSA-CHACHA20-POLY1305",
-        "ECDHE-RSA-AES128-SHA",
-        "ECDHE-RSA-AES256-SHA",
-        "AES128-GCM-SHA256",
-        "AES256-GCM-SHA384",
-        "AES128-SHA",
-        "AES256-SHA",
-    ]
-)
-
-
-class _OkHttpTlsAdapter(HTTPAdapter):
-    """为 requests.Session 注入对齐移动端 OkHttp 的 TLS 上下文，消除默认 urllib3 OpenSSL 指纹差异。"""
-
-    def _build_ssl_context(self) -> ssl.SSLContext:
-        ctx = ssl.create_default_context()
-        try:
-            ctx.set_ciphers(OKHTTP_MODERN_TLS_CIPHERS)
-        except ssl.SSLError:
-            pass
-        try:
-            if hasattr(ctx, "set_ecdh_curve"):
-                ctx.set_ecdh_curve("prime256v1")
-        except Exception:
-            pass
-        return ctx
-
-    def init_poolmanager(self, *args: Any, **kwargs: Any) -> Any:
-        kwargs["ssl_context"] = self._build_ssl_context()
-        return super().init_poolmanager(*args, **kwargs)
-
-    def proxy_manager_for(self, *args: Any, **kwargs: Any) -> Any:
-        kwargs["ssl_context"] = self._build_ssl_context()
-        return super().proxy_manager_for(*args, **kwargs)
-
 
 def configure_okhttp_session(sess: requests.Session) -> requests.Session:
-    """剔除 Python requests 默认暴露的 Accept: */* 与 deflate 头，1:1 对齐真实 Android OkHttp BridgeInterceptor。"""
+    """配置标准移动端 OkHttp 默认请求头（User-Agent 与 gzip 编码，剔除 requests 默认 Accept: */*）。"""
     sess.headers.pop("Accept", None)
     sess.headers["User-Agent"] = DEFAULT_OKHTTP_UA
     sess.headers["Accept-Encoding"] = "gzip"
     sess.headers["Connection"] = "Keep-Alive"
-    if not getattr(sess, "_lp_okhttp_tls_mounted", False):
-        sess.mount("https://", _OkHttpTlsAdapter())
-        setattr(sess, "_lp_okhttp_tls_mounted", True)
     return sess
 
 
@@ -98,46 +48,6 @@ def _normalize_leap_https_url(raw_url: str) -> str:
     if cleaned.startswith("http://") and (".leapmotor.com" in cleaned or ".leapmotor.cn" in cleaned):
         return "https://" + cleaned[len("http://") :]
     return cleaned
-
-
-_STICKY_CFFI_PROFILE: Optional[Tuple[str, str]] = None
-_STICKY_PATH_VARIANT: Optional[int] = None
-
-
-def _build_cffi_profile_headers(base_headers: Dict[str, str], profile_mode: str) -> Dict[str, str]:
-    h = dict(base_headers)
-    if profile_mode == "browser_cors":
-        h["User-Agent"] = (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        )
-        h["Accept"] = "application/json, text/plain, */*"
-        h["Accept-Language"] = "zh-CN,zh;q=0.9"
-        h["Origin"] = "https://www.leapmotor.com"
-        h["Referer"] = "https://www.leapmotor.com/"
-        h["Sec-Fetch-Site"] = "same-site"
-        h["Sec-Fetch-Mode"] = "cors"
-        h["Sec-Fetch-Dest"] = "empty"
-    elif profile_mode == "ios_safari":
-        h["User-Agent"] = (
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-        )
-        h["Accept"] = "application/json, text/plain, */*"
-        h["Accept-Language"] = "zh-CN,zh-Hans;q=0.9"
-    elif profile_mode == "wechat_mp":
-        h["User-Agent"] = (
-            "Mozilla/5.0 (Linux; Android 14; 2410DPN6CC Build/UP1A.231005.007; wv) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/122.0.6261.120 "
-            "Mobile Safari/537.36 XWEB/1220099 MMWEBSDK/20240404 MicroMessenger/8.0.50.2701 "
-            "WeChat/arm64 Weixin NetType/5G Language/zh_CN ABI/arm64 MiniProgramEnv/android"
-        )
-        h["Accept"] = "*/*"
-        h["Referer"] = "https://servicewechat.com/wx8c682b27ce6f16d4/devtools/page-frame.html"
-    else:
-        h["User-Agent"] = DEFAULT_OKHTTP_UA
-        h.pop("Accept", None)
-    return h
 
 DEFAULT_PUBLIC_KEY = (
     "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDHUIQKhkwNqJFTZPe98mC1lmpbY9r/"
@@ -1398,228 +1308,6 @@ class LeapClient:
             bits.append(f"ct={ct},len={len(body_txt)}")
         return ",".join(bits)
 
-    def _try_cffi_impersonate_once(
-        self,
-        full_url: str,
-        method: str,
-        base_headers: Dict[str, str],
-        body_bytes: Optional[bytes],
-        impersonate_target: str,
-        profile_mode: str,
-    ) -> Tuple[Optional[Dict[str, Any]], str]:
-        from curl_cffi import requests as cffi_requests  # type: ignore
-
-        prof_headers = _build_cffi_profile_headers(base_headers, profile_mode)
-        proxy_url = os.getenv("LEAP_PROXY_URL", "").strip()
-        proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
-        r_cf = cffi_requests.request(
-            method=method.upper(),
-            url=full_url,
-            headers=prof_headers,
-            data=body_bytes,
-            impersonate=impersonate_target,
-            proxies=proxies,
-            timeout=self.timeout_sec,
-        )
-        tag = f"cffi_{impersonate_target}_{profile_mode}:{r_cf.status_code}"
-        if 200 <= r_cf.status_code < 300:
-            txt = r_cf.text.strip()
-            if not txt:
-                return {}, tag
-            parsed = r_cf.json()
-            return (parsed if isinstance(parsed, dict) else {"data": parsed}), tag
-        return None, tag
-
-    @staticmethod
-    def _waf_path_variants(url: str) -> List[str]:
-        """生成语义等价但路径归一化不同的候选 URL，用于绕过按精确 URI 匹配的阿里云盾 405 拦截规则。"""
-        parsed = urllib.parse.urlsplit(url)
-        path = parsed.path
-        if not path or "//" in path:
-            return []
-        candidates: List[str] = []
-        marker = "/app/app-signal-service/"
-        if marker in path:
-            rest_segs = [s for s in path.split(marker, 1)[1].split("/") if s]
-            candidates.append(path.replace(marker, "/app/app-signal-service//", 1))
-            candidates.append(path.replace(marker, "/app//app-signal-service/", 1))
-            if len(rest_segs) >= 2:
-                candidates.append("/app/app-signal-service/" + rest_segs[0] + "//" + "/".join(rest_segs[1:]))
-                candidates.append("/app/app-signal-service/" + "/".join(rest_segs[:-1]) + "//" + rest_segs[-1])
-        else:
-            segs = [s for s in path.split("/") if s]
-            if len(segs) >= 2:
-                candidates.append("/" + segs[0] + "//" + "/".join(segs[1:]))
-                candidates.append("/" + "/".join(segs[:-1]) + "//" + segs[-1])
-        variants: List[str] = []
-        seen = {path}
-        for cand in candidates:
-            if cand not in seen:
-                seen.add(cand)
-                variants.append(
-                    urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, cand, parsed.query, parsed.fragment))
-                )
-        return variants
-
-    def _try_path_variant_fallback(
-        self,
-        url: str,
-        method: str,
-        headers: Dict[str, str],
-        query: Optional[Dict[str, str]],
-        body_bytes: Optional[bytes],
-    ) -> Tuple[Optional[Dict[str, Any]], str]:
-        global _STICKY_PATH_VARIANT
-        variants = self._waf_path_variants(url)
-        if not variants:
-            return None, ""
-        order = list(range(len(variants)))
-        if _STICKY_PATH_VARIANT is not None and 0 <= _STICKY_PATH_VARIANT < len(variants):
-            order.remove(_STICKY_PATH_VARIANT)
-            order.insert(0, _STICKY_PATH_VARIANT)
-        notes: List[str] = []
-        for idx in order:
-            variant_url = variants[idx]
-            try:
-                resp = self.http.request(
-                    method=method,
-                    url=variant_url,
-                    headers=headers,
-                    params=query,
-                    data=body_bytes,
-                    timeout=self.timeout_sec,
-                )
-            except requests.RequestException as exc:
-                notes.append(f"pv{idx}:{type(exc).__name__}")
-                continue
-            if 200 <= resp.status_code < 300:
-                body_txt = resp.text.strip()
-                if not body_txt:
-                    _STICKY_PATH_VARIANT = idx
-                    return {}, f"pv{idx + 1}:200"
-                try:
-                    parsed_body = resp.json()
-                except ValueError:
-                    notes.append(f"pv{idx + 1}:200_nonjson")
-                    continue
-                _STICKY_PATH_VARIANT = idx
-                return (parsed_body if isinstance(parsed_body, dict) else {"data": parsed_body}), f"pv{idx + 1}:200"
-            notes.append(f"pv{idx + 1}:{resp.status_code}")
-        return None, "|".join(notes)
-
-    def _try_http2_waf_fallback(
-        self,
-        url: str,
-        method: str,
-        headers: Dict[str, str],
-        query: Optional[Dict[str, str]],
-        body_bytes: Optional[bytes],
-    ) -> Tuple[Optional[Dict[str, Any]], str]:
-        """当 urllib3 HTTP/1.1 在云机房 IP 下被阿里云盾 WAF 拦截返回 405 时，依次尝试 BoringSSL 指纹伪装 (curl_cffi) 与 HTTP/2 穿透。"""
-        global _STICKY_CFFI_PROFILE
-        full_url = url
-        if query:
-            qs = urllib.parse.urlencode(query)
-            if qs:
-                full_url = f"{url}{'&' if '?' in url else '?'}{qs}"
-
-        fb_notes: List[str] = []
-
-        # 通道 0：Google BoringSSL / Apple Safari 原生 TLS JA3+JA4 + HTTP/2 指纹伪装矩阵 (curl_cffi)
-        try:
-            import curl_cffi  # type: ignore  # noqa: F401
-
-            profiles: List[Tuple[str, str]] = [
-                ("chrome124", "browser_cors"),
-                ("safari17_0", "ios_safari"),
-                ("chrome120", "okhttp_ua"),
-                ("chrome124", "wechat_mp"),
-            ]
-            if _STICKY_CFFI_PROFILE and _STICKY_CFFI_PROFILE in profiles:
-                profiles.remove(_STICKY_CFFI_PROFILE)
-                profiles.insert(0, _STICKY_CFFI_PROFILE)
-
-            for imp_name, p_mode in profiles:
-                try:
-                    data_ok, p_tag = self._try_cffi_impersonate_once(
-                        full_url, method, headers, body_bytes, imp_name, p_mode
-                    )
-                    if data_ok is not None:
-                        _STICKY_CFFI_PROFILE = (imp_name, p_mode)
-                        return data_ok, p_tag
-                    fb_notes.append(p_tag)
-                except Exception as p_exc:
-                    fb_notes.append(f"cffi_{imp_name}:{type(p_exc).__name__}")
-        except ImportError:
-            fb_notes.append("cffi:not_installed")
-
-        # 通道 1：若容器预装了 httpx + h2，优先进程内 HTTP/2 请求
-        try:
-            import httpx  # type: ignore
-
-            with httpx.Client(http2=True, timeout=self.timeout_sec) as h2_client:
-                r_h2 = h2_client.request(method=method.upper(), url=full_url, headers=headers, content=body_bytes)
-                if 200 <= r_h2.status_code < 300:
-                    txt = r_h2.text.strip()
-                    if not txt:
-                        return {}, "httpx_h2:200"
-                    parsed = r_h2.json()
-                    return (parsed if isinstance(parsed, dict) else {"data": parsed}), "httpx_h2:200"
-                fb_notes.append(f"httpx_h2:{r_h2.status_code}")
-        except Exception as exc:
-            fb_notes.append(f"httpx:{type(exc).__name__}")
-
-        # 通道 2：利用 Linux 容器内置系统 libcurl (--http2)，通过 stdin 管道传参（命令行与磁盘 0 凭据暴露）
-        curl_bin = shutil.which("curl")
-        if curl_bin:
-            cfg_lines = [
-                f'url = "{full_url}"',
-                f'request = "{method.upper()}"',
-                "compressed",
-            ]
-            for hk, hv in headers.items():
-                safe_hv = str(hv).replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
-                cfg_lines.append(f'header = "{hk}: {safe_hv}"')
-            if body_bytes is not None:
-                body_str = body_bytes.decode("utf-8").replace("\\", "\\\\").replace('"', '\\"')
-                cfg_lines.append(f'data-raw = "{body_str}"')
-            stdin_payload = ("\n".join(cfg_lines) + "\n").encode("utf-8")
-            try:
-                proc = subprocess.run(
-                    [
-                        curl_bin,
-                        "--http2",
-                        "--silent",
-                        "--show-error",
-                        "--max-time",
-                        str(max(5, int(self.timeout_sec))),
-                        "--write-out",
-                        "\n__LP_HTTP_CODE__:%{http_code}",
-                        "--config",
-                        "-",
-                    ],
-                    input=stdin_payload,
-                    capture_output=True,
-                    timeout=self.timeout_sec + 3.0,
-                )
-                out_txt = proc.stdout.decode("utf-8", errors="replace")
-                if "__LP_HTTP_CODE__:" in out_txt:
-                    raw_body, code_str = out_txt.rsplit("__LP_HTTP_CODE__:", 1)
-                    c_num = int(code_str.strip() or "0")
-                    if 200 <= c_num < 300:
-                        clean_b = raw_body.strip()
-                        if not clean_b:
-                            return {}, f"curl_h2:{c_num}"
-                        parsed_c = json.loads(clean_b)
-                        return (parsed_c if isinstance(parsed_c, dict) else {"data": parsed_c}), f"curl_h2:{c_num}"
-                    fb_notes.append(f"curl_h2:{c_num}")
-                else:
-                    fb_notes.append(f"curl_rc:{proc.returncode}")
-            except Exception as exc:
-                fb_notes.append(f"curl:{type(exc).__name__}")
-
-        return None, "|".join(fb_notes)
-
     def _request_json(
         self,
         url: str,
@@ -1635,27 +1323,6 @@ class LeapClient:
         if is_real_session and json_body is not None:
             raw_body_bytes = json.dumps(json_body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
             req_headers.setdefault("Content-Type", "application/json; charset=UTF-8")
-
-        # 若已命中过可穿透 WAF 的 BoringSSL 指纹档位，直接一步走该通道免除首拍 405 探测开销
-        if is_real_session and _STICKY_CFFI_PROFILE is not None:
-            full_sticky_url = url
-            if query:
-                qs_s = urllib.parse.urlencode(query)
-                if qs_s:
-                    full_sticky_url = f"{url}{'&' if '?' in url else '?'}{qs_s}"
-            try:
-                sticky_data, _ = self._try_cffi_impersonate_once(
-                    full_sticky_url,
-                    method,
-                    req_headers,
-                    raw_body_bytes,
-                    _STICKY_CFFI_PROFILE[0],
-                    _STICKY_CFFI_PROFILE[1],
-                )
-                if sticky_data is not None:
-                    return sticky_data
-            except Exception:
-                pass
 
         try:
             if is_real_session and raw_body_bytes is not None:
@@ -1681,16 +1348,6 @@ class LeapClient:
 
         if not (200 <= resp.status_code < 300):
             diag_tag = self._classify_non_2xx_response(url, resp)
-            if resp.status_code == 405 and is_real_session:
-                pv_data, pv_note = self._try_path_variant_fallback(url, method, req_headers, query, raw_body_bytes)
-                if pv_data is not None:
-                    return pv_data
-                fb_data, fb_note = self._try_http2_waf_fallback(url, method, req_headers, query, raw_body_bytes)
-                if fb_data is not None:
-                    return fb_data
-                notes = "|".join(x for x in (pv_note, fb_note) if x)
-                if notes:
-                    diag_tag = f"{diag_tag},fb={notes}" if diag_tag else f"fb={notes}"
             detail = f" [{diag_tag}]" if diag_tag else ""
             raise LeapApiError(f"HTTP {resp.status_code} ({stage}){detail}", http_status=resp.status_code, stage=stage)
         text = resp.text.strip()
@@ -2006,45 +1663,73 @@ class LeapClient:
     def fetch_telemetry(self) -> TelemetrySample:
         if not self.session.selected_vin:
             raise LeapApiError("尚未选择车辆 VIN", stage="signal_query")
-        override_host = _normalize_leap_https_url(os.getenv("LEAP_SIGNAL_HOST_OVERRIDE", "").strip())
         route = self.ensure_route()
-        primary_host = override_host or route.app_region
         params = {"vin": self.session.selected_vin}
-        try:
-            resp = self.gateway_fetch(
-                f"{primary_host}/app/app-signal-service/signal/info/query",
-                method="POST",
-                params=params,
-                json_body={"vin": self.session.selected_vin},
-            )
-        except LeapApiError as exc:
-            if exc.http_status == 405 and not override_host:
-                # 自动向 GLOBAL_HOST 重新核验一次最新车辆路由（验证 GLOBAL_HOST 可达性及是否发生大区网关切换）
-                route_diag = "route_recheck="
-                try:
-                    fresh_route = self.get_car_route()
-                    alt_candidates = [
-                        h
-                        for h in (fresh_route.app_region, fresh_route.app_center)
-                        if h and h != primary_host and h != GLOBAL_HOST
-                    ]
-                    route_diag += f"global_ok(region={urllib.parse.urlparse(fresh_route.app_region).hostname or ''})"
-                    for alt_h in alt_candidates:
-                        try:
-                            resp = self.gateway_fetch(
-                                f"{alt_h}/app/app-signal-service/signal/info/query",
-                                method="POST",
-                                params=params,
-                                json_body={"vin": self.session.selected_vin},
-                            )
-                            return parse_telemetry(resp, vin=self.session.selected_vin, car_type=self.session.selected_car_type)
-                        except LeapApiError:
-                            continue
-                except LeapApiError as r_exc:
-                    route_diag += f"global_err({r_exc.http_status or r_exc.stage})"
-                raise LeapApiError(f"{exc} [{route_diag}]", http_status=exc.http_status, stage=exc.stage) from exc
-            raise
+        resp = self.gateway_fetch(
+            f"{route.app_region}/app/app-signal-service/signal/info/query",
+            method="POST",
+            params=params,
+            json_body={"vin": self.session.selected_vin},
+        )
         return parse_telemetry(resp, vin=self.session.selected_vin, car_type=self.session.selected_car_type)
+
+    @classmethod
+    def probe_gateway_reachability(cls, timeout_sec: float = 10.0) -> Dict[str, Any]:
+        """使用无真实用户数据的标准只读请求探测当前网络出口至零跑网关的连通性（仅验证网络与边缘 WAF 是否放行，不代表真实会话业务成功）。"""
+        placeholder_vin = "LFZ00000000000000"
+        dummy_session = LeapSession(
+            device_id="00000000000000000000000000000000",
+            selected_vin=placeholder_vin,
+            selected_car_type="C16",
+            new_auth=NewAuth(
+                account_id="100000",
+                access_token="probe.placeholder.token",
+                refresh_token="probe",
+                key=base64.b64encode(b"0000000000000000").decode("ascii"),
+                access_token_expires_at=9_999_999_999_999,
+            ),
+        )
+        probe_client = cls(session=dummy_session, timeout_sec=timeout_sec)
+        target_url = f"{DRIVING_RECORD_HOST}/app/app-signal-service/signal/info/query"
+        hdrs = probe_client.new_gateway_headers({"vin": placeholder_vin}, need_login=True)
+        hdrs["Content-Type"] = "application/json; charset=UTF-8"
+        body = json.dumps({"vin": placeholder_vin}, separators=(",", ":")).encode("utf-8")
+        try:
+            resp = probe_client.http.request(
+                method="POST",
+                url=target_url,
+                headers=hdrs,
+                data=body,
+                timeout=timeout_sec,
+            )
+        except requests.RequestException as exc:
+            return {
+                "ok": False,
+                "http_status": 0,
+                "waf_blocked": False,
+                "reached_backend_json": False,
+                "diag": f"network_error:{type(exc).__name__}",
+            }
+        diag = cls._classify_non_2xx_response(target_url, resp)
+        waf_blocked = resp.status_code == 405 or "aliyun_waf" in diag
+        reached_backend_json = False
+        backend_code = ""
+        if 200 <= resp.status_code < 300:
+            try:
+                parsed = resp.json()
+                if isinstance(parsed, dict) and ("code" in parsed or "result" in parsed):
+                    reached_backend_json = True
+                    backend_code = str(parsed.get("code") if parsed.get("code") is not None else parsed.get("result"))[:24]
+            except ValueError:
+                pass
+        return {
+            "ok": reached_backend_json and not waf_blocked,
+            "http_status": resp.status_code,
+            "waf_blocked": waf_blocked,
+            "reached_backend_json": reached_backend_json,
+            "backend_code": backend_code,
+            "diag": diag,
+        }
 
     def query_energy_composition(
         self,
