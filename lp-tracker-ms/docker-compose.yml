@@ -1,0 +1,16 @@
+services:
+  lp-tracker:
+    build:
+      context: .
+      dockerfile: Dockerfile.universal
+    container_name: leapauto-tracker
+    restart: unless-stopped
+    ports:
+      - "${TRACKER_PORT:-7860}:7860"
+    environment:
+      - TZ=Asia/Shanghai
+      - API_SECRET=${API_SECRET:-please_change_to_a_strong_secret_16chars}
+      - DATABASE_URL=${DATABASE_URL:-}
+      - LEAP_PROXY_URL=${LEAP_PROXY_URL:-}
+    volumes:
+      - ./data:/mnt/workspace

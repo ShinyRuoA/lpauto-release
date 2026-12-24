@@ -440,6 +440,17 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
 
         return LeapClient.probe_gateway_reachability()
 
+    @app.post("/api/backup/import-trips", dependencies=[Depends(require_secret)])
+    def api_import_trips_archive(payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw_trips = payload.get("trips") if isinstance(payload, dict) else None
+        raw_health = payload.get("health_snapshots") if isinstance(payload, dict) else None
+        if not isinstance(raw_trips, list):
+            raise HTTPException(status_code=400, detail="trips 必须为数组")
+        return service.import_trips_archive(
+            trips=raw_trips,
+            health_snapshots=raw_health if isinstance(raw_health, list) else None,
+        )
+
     app.state.tracker_service = service
     return app
 

@@ -1,23 +1,23 @@
 {
-  "latestVersion": "6.4.1",
-  "latestVersionCode": 6004001,
+  "latestVersion": "6.4.2",
+  "latestVersionCode": 6004002,
   "requiresDockerRebuild": false,
-  "summary": "恢复干净的标准 OkHttp 协议请求、支持只读网关连通性自检并修正远端缓存清单落后提示",
+  "summary": "支持多平台容器通用部署、跨实例历史行程幂等迁移与标准 OkHttp 1.23.08 协议采集",
   "highlights": [
-    "撤除实验性 WAF 绕过逻辑，恢复标准 OkHttp 协议头与 1.23.08 协议版本对齐",
-    "改善网关非 2xx 响应的脱敏诊断标签，并支持标准网关连通性只读探测",
-    "修正远端 CDN 清单缓存版本低于当前运行版本时的状态提示"
+    "支持跨实例历史行程与轨迹点幂等导入迁移（完整保留增程油量、分项能耗、电压电流与地名）",
+    "恢复标准 OkHttp 协议头与 1.23.08 协议版本对齐，改善网关非 2xx 脱敏诊断标签",
+    "修正远端 CDN 清单缓存落后时的状态提示，并新增自建 NAS / 云服务器通用 Docker Compose 部署支持"
   ],
   "files": {
-    "app.py": "ebf419e0da006bcf65755f27498c4d7e9cbfd2b22d98cfe56256ad727ef0395c",
+    "app.py": "7884167a9a711f6075612ead26e1df4a722f702b7798e28233adb3d42c83e067",
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
-    "db.py": "844532d271616a553cdcbe049eb96634ceb93707e007da251ef559b014769b5e",
+    "db.py": "89fdab85faa24e462bb6fea609adf790ec0c8686749d3cb1950d8c5126d2a461",
     "guide.html": "c70ca640eec4e9ccb538becbd2030e4f875b85bde4a2dd92c39ceb77d832755e",
     "leap_client.py": "6ced5fe851cf3e98edc2197203148f6352f0e5c7f270ed50756adeaa609be954",
     "ota_updater.py": "807211230e286449817713b47209b8467479e65a63e5d4d7a36dcc7a75256ad2",
     "poller.py": "5d84b71fae1fa6897e417c0ca53fd5cff668883da935059f7649ead30755f302",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "36654192f35929b759f1e86e360832f2cadbb0756c80a08bf06179a34960ba20",
+    "service.py": "e926bf3345ef40bb46223fc91b46331e7398c96050bea19161300b3556570f64",
     "web_ui.py": "075a5ff28ac184bc795400308e7f96232b09c201b47133f8acd6f426a71f7b3a"
   }
 }

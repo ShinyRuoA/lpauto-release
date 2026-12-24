@@ -14,8 +14,8 @@ from leap_client import LeapClient, LeapSession
 from ota_updater import OtaUpdateManager
 from poller import BackgroundTrackPoller
 
-TRACKER_SERVICE_VERSION = "6.4.1"
-TRACKER_SERVICE_VERSION_CODE = 6_004_001
+TRACKER_SERVICE_VERSION = "6.4.2"
+TRACKER_SERVICE_VERSION_CODE = 6_004_002
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
@@ -271,6 +271,14 @@ class TrackerService:
     def delete_trip(self, trip_id: int) -> Dict[str, Any]:
         deleted = self.db.delete_trip(trip_id)
         return {"ok": True, "deleted": deleted, "trip_id": trip_id}
+
+    def import_trips_archive(
+        self,
+        trips: List[Dict[str, Any]],
+        health_snapshots: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        stats = self.db.import_trips_archive(trips, health_snapshots=health_snapshots)
+        return {"ok": True, **stats}
 
     def query_tracks(
         self,

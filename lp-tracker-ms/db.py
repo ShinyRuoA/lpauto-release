@@ -4178,3 +4178,339 @@ class TrackerDatabase:
             return rows
 
         return self._run_with_retry(_exec)
+
+    def import_trips_archive(
+        self,
+        items: List[Dict[str, Any]],
+        health_snapshots: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, int]:
+        """幂等导入历史行程与轨迹点归档包（用于跨实例/NAS 迁移，保留增程油量、分项能耗、电压电流与地名，自动去重）。"""
+        import math
+
+        if not isinstance(items, list):
+            raise ValueError("items 必须为列表")
+        ts_now = now_ms()
+
+        def _opt_flt(val: Any, lo: float, hi: float) -> Optional[float]:
+            if val is None or isinstance(val, bool):
+                return None
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(f) or f < lo or f > hi:
+                return None
+            return f
+
+        def _opt_str(val: Any, max_len: int = 80) -> Optional[str]:
+            if val is None or isinstance(val, bool):
+                return None
+            s = str(val).strip()
+            return s[:max_len] if s else None
+
+        def _clean_points(raw_pts: Any) -> List[Tuple[Any, ...]]:
+            if not isinstance(raw_pts, list):
+                return []
+            pts_out: List[Tuple[Any, ...]] = []
+            for p in raw_pts[:10_000]:
+                if not isinstance(p, dict):
+                    continue
+                try:
+                    p_ts = int(p.get("ts_ms") or 0)
+                    p_lat = float(p.get("lat"))
+                    p_lon = float(p.get("lon"))
+                except (TypeError, ValueError):
+                    continue
+                if p_ts <= 0 or not (-90.0 <= p_lat <= 90.0) or not (-180.0 <= p_lon <= 180.0):
+                    continue
+                if p_lat == 0.0 and p_lon == 0.0:
+                    continue
+                pts_out.append(
+                    (
+                        p_ts,
+                        p_lat,
+                        p_lon,
+                        _opt_flt(p.get("speed_kmh"), 0.0, 400.0),
+                        _opt_flt(p.get("soc"), 0.0, 100.0),
+                        _opt_flt(p.get("mileage_km"), 0.0, 2_000_000.0),
+                        str(p.get("gear") or "").strip()[:8],
+                        str(p.get("coord_system") or "GCJ02").strip()[:12] or "GCJ02",
+                        _opt_flt(p.get("voltage_v"), 50.0, 1200.0),
+                        _opt_flt(p.get("current_a"), -1500.0, 1500.0),
+                        _opt_flt(p.get("battery_temp_c"), -60.0, 120.0),
+                        _opt_flt(p.get("interior_temp_c"), -60.0, 120.0),
+                        int(p["thermal_active"]) if p.get("thermal_active") in (0, 1, True, False) and p.get("thermal_active") is not None else None,
+                        _opt_flt(p.get("fuel_soc"), 0.0, 100.0),
+                    )
+                )
+            pts_out.sort(key=lambda row: row[0])
+            return pts_out
+
+        ordered = sorted(
+            [t for t in items[:500] if isinstance(t, dict)],
+            key=lambda t: int(t.get("start_time_ms") or 0),
+        )
+
+        def _exec(conn: Any) -> Tuple[int, int, int]:
+            cur = conn.cursor()
+            inserted_trips = 0
+            updated_trips = 0
+            inserted_points = 0
+
+            insert_pt_sql = self._sql(
+                """
+                INSERT INTO track_points (
+                    trip_id, vin, ts_ms, lat, lon, speed_kmh, soc, mileage_km,
+                    gear, coord_system, voltage_v, current_a, battery_temp_c,
+                    interior_temp_c, thermal_active, fuel_soc
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s
+                )
+                """
+            )
+
+            for raw_t in ordered:
+                status = str(raw_t.get("status") or "completed").strip().lower()
+                if status != "completed":
+                    continue
+                t_vin = str(raw_t.get("vin") or "").strip()[:32]
+                try:
+                    s_ms = int(raw_t.get("start_time_ms") or 0)
+                    e_ms = int(raw_t.get("end_time_ms") or s_ms)
+                except (TypeError, ValueError):
+                    continue
+                if not t_vin or s_ms <= 0 or e_ms < s_ms:
+                    continue
+
+                cur.execute(
+                    self._sql(
+                        "SELECT 1 FROM deleted_trips WHERE vin = %s AND ABS(start_time_ms - %s) <= 60000 LIMIT 1"
+                    ),
+                    (t_vin, s_ms),
+                )
+                if cur.fetchone() is not None:
+                    continue
+
+                pts = _clean_points(raw_t.get("points"))
+                s_loc = _opt_str(raw_t.get("start_location"), 80)
+                e_loc = _opt_str(raw_t.get("end_location"), 80)
+                drv_ec = _opt_flt(
+                    raw_t.get("driver_ec_kwh") if raw_t.get("driver_ec_kwh") is not None else raw_t.get("driverEnergyKwh"),
+                    0.0,
+                    500.0,
+                )
+                ac_ec = _opt_flt(
+                    raw_t.get("ac_ec_kwh") if raw_t.get("ac_ec_kwh") is not None else raw_t.get("acEnergyKwh"),
+                    0.0,
+                    500.0,
+                )
+                oth_ec = _opt_flt(
+                    raw_t.get("other_ec_kwh") if raw_t.get("other_ec_kwh") is not None else raw_t.get("otherEnergyKwh"),
+                    0.0,
+                    500.0,
+                )
+                s_fuel = _opt_flt(raw_t.get("start_fuel_soc"), 0.0, 100.0)
+                e_fuel = _opt_flt(raw_t.get("end_fuel_soc"), 0.0, 100.0)
+                net_fuel = _opt_flt(raw_t.get("net_fuel_drop_pct"), 0.0, 500.0)
+                gain_fuel = _opt_flt(raw_t.get("refueled_gain_pct"), 0.0, 500.0)
+
+                cur.execute(
+                    self._sql(
+                        """
+                        SELECT * FROM trips
+                        WHERE vin = %s AND ABS(start_time_ms - %s) <= 60000
+                        ORDER BY ABS(start_time_ms - %s) ASC, id ASC
+                        LIMIT 1
+                        """
+                    ),
+                    (t_vin, s_ms, s_ms),
+                )
+                existing = cur.fetchone()
+                if existing is not None:
+                    ex = dict(existing)
+                    tid = int(ex["id"])
+                    cur.execute(self._sql("SELECT ts_ms FROM track_points WHERE trip_id = %s"), (tid,))
+                    ex_ts_set = {int(r["ts_ms"]) for r in cur.fetchall()}
+                    added_for_trip = 0
+                    for pt in pts:
+                        if pt[0] not in ex_ts_set:
+                            cur.execute(insert_pt_sql, (tid, t_vin, *pt))
+                            ex_ts_set.add(pt[0])
+                            added_for_trip += 1
+                            inserted_points += 1
+
+                    new_s_loc = ex.get("start_location") or s_loc
+                    new_e_loc = ex.get("end_location") or e_loc
+                    new_drv = ex.get("driver_ec_kwh") if ex.get("driver_ec_kwh") is not None else drv_ec
+                    new_ac = ex.get("ac_ec_kwh") if ex.get("ac_ec_kwh") is not None else ac_ec
+                    new_oth = ex.get("other_ec_kwh") if ex.get("other_ec_kwh") is not None else oth_ec
+                    new_sf = ex.get("start_fuel_soc") if ex.get("start_fuel_soc") is not None else s_fuel
+                    new_ef = ex.get("end_fuel_soc") if ex.get("end_fuel_soc") is not None else e_fuel
+                    new_nf = ex.get("net_fuel_drop_pct") if ex.get("net_fuel_drop_pct") is not None else net_fuel
+                    new_gf = ex.get("refueled_gain_pct") if ex.get("refueled_gain_pct") is not None else gain_fuel
+                    new_pt_cnt = max(int(ex.get("point_count") or 0), len(ex_ts_set))
+
+                    meta_changed = (
+                        added_for_trip > 0
+                        or new_s_loc != ex.get("start_location")
+                        or new_e_loc != ex.get("end_location")
+                        or new_drv != ex.get("driver_ec_kwh")
+                        or new_ac != ex.get("ac_ec_kwh")
+                        or new_oth != ex.get("other_ec_kwh")
+                        or new_sf != ex.get("start_fuel_soc")
+                        or new_ef != ex.get("end_fuel_soc")
+                    )
+                    if meta_changed:
+                        cur.execute(
+                            self._sql(
+                                """
+                                UPDATE trips
+                                SET start_location = %s,
+                                    end_location = %s,
+                                    driver_ec_kwh = %s,
+                                    ac_ec_kwh = %s,
+                                    other_ec_kwh = %s,
+                                    start_fuel_soc = %s,
+                                    end_fuel_soc = %s,
+                                    net_fuel_drop_pct = %s,
+                                    refueled_gain_pct = %s,
+                                    point_count = %s,
+                                    updated_at_ms = %s
+                                WHERE id = %s
+                                """
+                            ),
+                            (
+                                new_s_loc,
+                                new_e_loc,
+                                new_drv,
+                                new_ac,
+                                new_oth,
+                                new_sf,
+                                new_ef,
+                                new_nf,
+                                new_gf,
+                                new_pt_cnt,
+                                ts_now,
+                                tid,
+                            ),
+                        )
+                        updated_trips += 1
+                    continue
+
+                dist_km = _opt_flt(raw_t.get("distance_km"), 0.0, 20_000.0) or 0.0
+                max_spd = _opt_flt(raw_t.get("max_speed_kmh"), 0.0, 400.0) or 0.0
+                pt_count = max(int(raw_t.get("point_count") or 0), len(pts))
+                ec_cnt = max(0, int(raw_t.get("ec_checked_count") or 0))
+                ec_at = max(0, int(raw_t.get("ec_checked_at_ms") or 0))
+                c_at = int(raw_t.get("created_at_ms") or s_ms)
+                u_at = int(raw_t.get("updated_at_ms") or ts_now)
+                vals = (
+                    t_vin,
+                    "completed",
+                    s_ms,
+                    e_ms,
+                    _opt_flt(raw_t.get("start_lat"), -90.0, 90.0),
+                    _opt_flt(raw_t.get("start_lon"), -180.0, 180.0),
+                    _opt_flt(raw_t.get("end_lat"), -90.0, 90.0),
+                    _opt_flt(raw_t.get("end_lon"), -180.0, 180.0),
+                    _opt_flt(raw_t.get("start_mileage"), 0.0, 2_000_000.0),
+                    _opt_flt(raw_t.get("end_mileage"), 0.0, 2_000_000.0),
+                    dist_km,
+                    _opt_flt(raw_t.get("start_soc"), 0.0, 100.0),
+                    _opt_flt(raw_t.get("end_soc"), 0.0, 100.0),
+                    s_fuel,
+                    e_fuel,
+                    net_fuel,
+                    gain_fuel,
+                    s_loc,
+                    e_loc,
+                    drv_ec,
+                    ac_ec,
+                    oth_ec,
+                    ec_cnt,
+                    ec_at,
+                    max_spd,
+                    pt_count,
+                    c_at,
+                    u_at,
+                )
+                cols_sql = """
+                    vin, status, start_time_ms, end_time_ms,
+                    start_lat, start_lon, end_lat, end_lon,
+                    start_mileage, end_mileage, distance_km,
+                    start_soc, end_soc, start_fuel_soc, end_fuel_soc,
+                    net_fuel_drop_pct, refueled_gain_pct,
+                    start_location, end_location,
+                    driver_ec_kwh, ac_ec_kwh, other_ec_kwh,
+                    ec_checked_count, ec_checked_at_ms,
+                    max_speed_kmh, point_count, created_at_ms, updated_at_ms
+                """
+                placeholders = ", ".join(["%s"] * 28)
+                if self.is_sqlite:
+                    cur.execute(
+                        self._sql(f"INSERT INTO trips ({cols_sql}) VALUES ({placeholders})"),
+                        vals,
+                    )
+                    new_tid = int(cur.lastrowid)
+                else:
+                    cur.execute(
+                        f"INSERT INTO trips ({cols_sql}) VALUES ({placeholders}) RETURNING id",
+                        vals,
+                    )
+                    new_tid = int(cur.fetchone()["id"])
+
+                inserted_trips += 1
+                seen_ts: set[int] = set()
+                for pt in pts:
+                    if pt[0] not in seen_ts:
+                        cur.execute(insert_pt_sql, (new_tid, t_vin, *pt))
+                        seen_ts.add(pt[0])
+                        inserted_points += 1
+
+            cur.close()
+            return inserted_trips, updated_trips, inserted_points
+
+        with self._write_lock:
+            ins_t, upd_t, ins_p = self._run_with_retry(_exec)
+
+        health_cnt = 0
+        if isinstance(health_snapshots, list):
+            for hs in health_snapshots[:200]:
+                if not isinstance(hs, dict):
+                    continue
+                h_vin = str(hs.get("vin") or "").strip()
+                h_day = str(hs.get("day_key") or "").strip()
+                try:
+                    h_ts = int(hs.get("ts_ms") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if h_vin and h_day and h_ts > 0:
+                    self.upsert_health_snapshot(
+                        vin=h_vin,
+                        day_key=h_day,
+                        ts_ms=h_ts,
+                        lf_kpa=_opt_flt(hs.get("lf_kpa"), 50.0, 500.0),
+                        rf_kpa=_opt_flt(hs.get("rf_kpa"), 50.0, 500.0),
+                        lr_kpa=_opt_flt(hs.get("lr_kpa"), 50.0, 500.0),
+                        rr_kpa=_opt_flt(hs.get("rr_kpa"), 50.0, 500.0),
+                        min_battery_temp_c=_opt_flt(hs.get("min_battery_temp_c"), -60.0, 120.0),
+                        odometer_km=_opt_flt(hs.get("odometer_km"), 0.0, 2_000_000.0),
+                    )
+                    health_cnt += 1
+
+        repaired_drains = 0
+        if ins_t > 0:
+            try:
+                repaired_drains = self.repair_missing_parked_drains_from_trips()
+            except Exception:
+                repaired_drains = 0
+
+        return {
+            "trips_inserted": ins_t,
+            "trips_updated": upd_t,
+            "points_inserted": ins_p,
+            "health_upserted": health_cnt,
+            "parked_drains_repaired": repaired_drains,
+        }
