@@ -41,7 +41,7 @@ license: Apache License 2.0
 
 ### 方式 B：手动新建创空间上传（适配魔搭 2026 新版三步部署向导）/ Git 推送
 1. 打开 [创建创空间](https://www.modelscope.cn/studios/create)，填写英文名（如 `lp-tracker`），可见性选 **体验公开、代码仓库不可见** 或 **公开**；
-2. 在「空间文件 → 添加文件 → 上传文件」中，点进 `lp-tracker-ms` 文件夹内部，将里面的全部 12 个部署文件（`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`tracker-version.json`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py`）选中上传至**创空间根目录**（⚠️ 确保创空间根目录直接能看到 `Dockerfile` 与 `app.py`，不要把外层 `lp-tracker-ms` 文件夹套进去！）；
+2. 在「空间文件 → 添加文件 → 上传文件」中，点进 `lp-tracker-ms` 文件夹内部，将里面的全部 14 个部署文件（`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`tracker-version.json`、`bootstrap.py`、`ota_updater.py`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py`）选中上传至**创空间根目录**（⚠️ 确保创空间根目录直接能看到 `Dockerfile` 与 `app.py`，不要把外层 `lp-tracker-ms` 文件夹套进去！）；
 3. **关键避坑**：点击 **「下一步：部署设置」** 时，务必将 **「应用部署框架 / SDK 类型」** 从默认的 `Gradio` / `Static` 手动切换为 **`Docker`**（云资源选免费 **`CPU` 基础档**；切勿选 `Gradio` 或 `Static`，否则确认页会报 *“部署入口文件缺失：识别到当前配置的启动文件与选择的框架不匹配”*）；
 4. 在「密文管理 / 设置 → 密文变量（Secrets）」中添加 `API_SECRET`（勿填明文变量），点击 **确认并部署 / 重启创空间**。
 
@@ -81,7 +81,11 @@ license: Apache License 2.0
 | `DATABASE_URL` | 否 | `sqlite:////mnt/workspace/leapauto-tracker.db` | 默认自动使用魔搭持久盘 SQLite；亦可自定义外部 `postgresql://...` |
 | `POLL_DRIVING_SEC` | 否 | `15` | 行车态采集间隔（秒） |
 | `POLL_STANDBY_SEC` | 否 | `30` | 待命 / 停稳缓冲 / App 联动预备采集间隔（秒） |
+| `POLL_PRE_DRIVE_SEC` | 否 | `20` | 解锁/开车门/远程空调预热期的临战快采间隔（秒） |
 | `POLL_CHARGING_SEC` | 否 | `90` | 充电中功率切片采集基准间隔（秒，叠加随机抖动） |
-| `POLL_PARKED_SEC` | 否 | `90` | 白天（07:00~23:30）停车巡检基准间隔（秒，叠加 ±15% 抖动） |
-| `POLL_NIGHT_PARKED_SEC` | 否 | `600` | 深夜（23:30~07:00）静默休眠基准间隔（秒，叠加 ±15% 抖动） |
-| `PARK_FINISH_SEC` | 否 | `120` | 挂 P 挡停稳确认结单时长（秒） |
+| `POLL_PARKED_SEC` | 否 | `90` | 日间（05:00~00:30）停车巡检基准间隔（秒，叠加 ±15% 抖动） |
+| `POLL_NIGHT_PARKED_SEC` | 否 | `180` | 凌晨（00:30~05:00）静默休眠基准间隔（秒，叠加 ±15% 抖动） |
+| `PARK_FINISH_SEC` | 否 | `1800` | 挂 P 挡未下电停稳确认结单时长（秒，默认 30 分钟；锁车下电或插枪充电则立即结单） |
+| `OTA_AUTO_UPDATE` | 否 | `1` | 是否开启每 30 分钟自动对比 GitHub 发布仓并无感热更（设 `0` 可关闭，亦可在 Web 运维管理面板随时开关） |
+| `OTA_CHECK_INTERVAL_SEC` | 否 | `1800` | 自动巡检 GitHub 最新版本的周期（秒，默认 1800 秒 = 30 分钟） |
+| `OTA_GITHUB_REPO` | 否 | `stephenwang1011/lpauto-release` | 自动热更新拉取的公开 GitHub 仓库（支持高级用户指向自己的 Fork 派生仓） |

@@ -407,6 +407,61 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .del-link { background: none; border: none; color: var(--text-muted); font-size: 11.5px; cursor: pointer; }
   .del-link:hover { color: var(--accent-red); }
+  .diag-link {
+    background: none; border: none; color: #7dd3fc; font-size: 11.5px; font-weight: 600;
+    cursor: pointer; padding: 0; margin-right: 10px;
+  }
+  .diag-link:hover { color: #bae6fd; text-decoration: underline; }
+  .diag-toolbar {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
+  }
+  .diag-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+  .diag-pill {
+    height: 28px; padding: 0 11px; border-radius: 999px;
+    border: 1px solid var(--border-soft); background: var(--bg-inset);
+    color: var(--text-sub); font-size: 12px; cursor: pointer;
+  }
+  .diag-pill.active {
+    background: rgba(0,200,83,0.18); border-color: rgba(0,200,83,0.55);
+    color: #4ade80; font-weight: 700;
+  }
+  .diag-kpis {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 8px; margin-bottom: 10px;
+  }
+  .diag-kpi {
+    background: var(--bg-inset); border: 1px solid var(--border-soft);
+    border-radius: 10px; padding: 8px 10px;
+  }
+  .diag-kpi .k-l { font-size: 11px; color: var(--text-sub); }
+  .diag-kpi .k-v { font-size: 15px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .diag-table-wrap {
+    max-height: 52vh; overflow: auto; border: 1px solid var(--border-soft);
+    border-radius: 10px; background: rgba(0,0,0,0.22);
+  }
+  .diag-table {
+    width: 100%; border-collapse: collapse; font-size: 11.5px;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .diag-table th {
+    position: sticky; top: 0; background: #1c2128; color: var(--text-sub);
+    text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border-soft);
+    font-weight: 600; z-index: 1;
+  }
+  .diag-table td {
+    padding: 6px 9px; border-bottom: 1px solid rgba(255,255,255,0.045); color: var(--text-main);
+  }
+  .diag-table tr:hover td { background: rgba(255,255,255,0.035); }
+  .dg-tag {
+    display: inline-block; padding: 1px 6px; border-radius: 5px;
+    font-size: 10.5px; font-weight: 600;
+  }
+  .dg-good { background: rgba(0,200,83,0.16); color: #4ade80; }
+  .dg-pre  { background: rgba(56,189,248,0.16); color: #7dd3fc; }
+  .dg-warn { background: rgba(245,158,11,0.18); color: #fbbf24; }
+  .dg-err  { background: rgba(239,68,68,0.20); color: #fca5a5; }
+  .dg-idle { background: rgba(255,255,255,0.07); color: var(--text-sub); }
 
   /* 底部悬浮回放控制坞 */
   .playback-dock {
@@ -591,6 +646,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       <div class="top-actions">
         <button id="btnChargeModal" class="pill-btn" type="button">充电记录</button>
         <button id="btnHealthModal" class="pill-btn" type="button">驻车/健康</button>
+        <button id="btnDiagModal" class="pill-btn" type="button" title="查看或导出脱敏采集诊断日志">采集日志</button>
         <button id="btnAdminModal" class="pill-btn" type="button">运维管理</button>
         <button id="btnRefresh" class="pill-btn" type="button">刷新</button>
         <button id="btnLock" class="pill-btn" type="button" title="清除本机解锁缓存并锁屏">锁屏</button>
@@ -705,7 +761,10 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         <div class="detail-foot">
           <span id="dtVin">车辆 --</span>
-          <button id="dtDeleteBtn" class="del-link" type="button">删除记录</button>
+          <div style="display:flex;align-items:center;">
+            <button id="dtDiagBtn" class="diag-link" type="button" title="截取本段行程出发前15分钟至结束后5分钟的脱敏采集诊断日志">🩺 诊断日志</button>
+            <button id="dtDeleteBtn" class="del-link" type="button">删除记录</button>
+          </div>
         </div>
       </section>
 
@@ -773,6 +832,24 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <button id="admResume" class="pill-btn" type="button">恢复采集</button>
         <button id="admClearAuth" class="pill-btn" type="button" style="color:#fca5a5;">清空云端凭据</button>
       </div>
+      <div id="admOtaPanel" class="storage-panel">
+        <div class="sp-head" style="flex-wrap:wrap;gap:8px;">
+          <div class="sp-title">
+            <span>🔄 GitHub 自动热更新</span>
+            <span id="admOtaVerTag" class="sp-sub-tag">v--</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button id="admOtaToggleBtn" class="pill-btn" style="height:26px;font-size:11.5px;padding:0 10px;" type="button">自动热更：开启</button>
+            <button id="admOtaCheckBtn" class="pill-btn" style="height:26px;font-size:11.5px;padding:0 11px;background:rgba(0,200,83,0.18);border-color:rgba(0,200,83,0.55);color:#4ade80;font-weight:700;" type="button">立即检查并更新</button>
+          </div>
+        </div>
+        <div id="admOtaMsg" style="font-size:12px;color:var(--text-main);margin-top:6px;line-height:1.45;">
+          每 30 分钟自动对比 GitHub 发布仓版本，低于最新版时自动拉取 SHA-256 校验并无感热更。
+        </div>
+        <div id="admOtaSub" style="font-size:11px;color:var(--text-sub);margin-top:4px;line-height:1.4;">
+          仓库：-- · 上次检查：尚未执行
+        </div>
+      </div>
       <div id="admStoragePanel" class="storage-panel" style="display:none;">
         <div class="sp-head">
           <div class="sp-title">
@@ -817,6 +894,49 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <input id="admVin" class="lock-input" style="height:36px;font-size:12.5px;" type="text" placeholder="指定 VIN（可选，默认首辆车）" />
           <button id="admImportBtn" class="pill-btn" style="height:36px;padding:0 16px;font-weight:600;" type="button">导入验证</button>
         </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 6. 采集诊断日志弹窗（自动隐私脱敏：不含原始经纬度与完整 VIN，支持一键复制或下载 .log 发给开发者排查） -->
+<div id="diagModal" class="modal-backdrop">
+  <div class="modal-box" style="max-width:980px;">
+    <div class="modal-header">
+      <h3 id="diagModalTitle">🩺 采集诊断日志（已自动隐私脱敏 · 保留最近 72 小时）</h3>
+      <button class="detail-close" data-close="diagModal" type="button">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="diag-toolbar">
+        <div class="diag-pills" id="diagRangePills">
+          <button id="diagTripPill" class="diag-pill" data-mode="trip" type="button" style="display:none;">本段行程 (-15m~+5m)</button>
+          <button class="diag-pill" data-mode="1" type="button">近 1 小时</button>
+          <button class="diag-pill active" data-mode="6" type="button">近 6 小时</button>
+          <button class="diag-pill" data-mode="24" type="button">近 24 小时</button>
+          <button class="diag-pill" data-mode="72" type="button">近 72 小时</button>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--text-sub);margin-left:6px;cursor:pointer;">
+            <input id="diagAbnormalOnly" type="checkbox" style="accent-color:var(--accent-green);" />
+            <span>仅看异常/拒点/起止</span>
+          </label>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button id="diagRefreshBtn" class="pill-btn" type="button">刷新</button>
+          <button id="diagCopyBtn" class="pill-btn" style="background:rgba(0,200,83,0.18);border-color:rgba(0,200,83,0.55);color:#4ade80;font-weight:700;" type="button">📋 一键复制日志</button>
+          <button id="diagDownloadBtn" class="pill-btn" type="button">⬇ 下载 .log</button>
+        </div>
+      </div>
+      <div id="diagNoticeBar" style="font-size:11.5px;color:var(--text-sub);margin-bottom:8px;">
+        提示：日志已自动隐藏完整 VIN 且完全不含任何经纬度坐标（仅保留位移米数、车速、挡位与拒点原因码），可安全复制发送排查。
+      </div>
+      <div class="diag-kpis">
+        <div class="diag-kpi"><div class="k-l">时间窗事件数</div><div id="dgKpiTotal" class="k-v">--</div></div>
+        <div class="diag-kpi"><div class="k-l">有效轨迹写点</div><div id="dgKpiOk" class="k-v" style="color:#4ade80;">--</div></div>
+        <div class="diag-kpi"><div class="k-l">无GPS / 跳点拦截</div><div id="dgKpiRej" class="k-v" style="color:#fbbf24;">--</div></div>
+        <div class="diag-kpi"><div class="k-l">网关报错退避</div><div id="dgKpiErr" class="k-v" style="color:#fca5a5;">--</div></div>
+        <div class="diag-kpi"><div class="k-l">最大采样间隔</div><div id="dgKpiGap" class="k-v">--</div></div>
+      </div>
+      <div id="diagTableContainer" class="diag-table-wrap">
+        <div style="padding:20px;text-align:center;color:var(--text-sub);">正在加载采集诊断日志...</div>
       </div>
     </div>
   </div>
@@ -3895,6 +4015,51 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     return copy;
   }
 
+  let latestOtaState = null;
+
+  function renderAdminOtaPanel(ota) {
+    const panel = $("admOtaPanel");
+    if (!panel) return;
+    if (!ota || typeof ota !== "object") {
+      $("admOtaVerTag").textContent = statusData && statusData.server_version ? ("v" + statusData.server_version) : "v--";
+      return;
+    }
+    latestOtaState = ota;
+    const srcLabel = ota.active_source === "ota" ? "OTA 热更盘" : "镜像内置";
+    $("admOtaVerTag").textContent = "v" + (ota.current_version || "--") + " · " + srcLabel;
+
+    const toggleBtn = $("admOtaToggleBtn");
+    const isEnabled = !!ota.enabled;
+    toggleBtn.textContent = isEnabled ? "自动热更：已开启" : "自动热更：已暂停";
+    toggleBtn.style.color = isEnabled ? "#4ade80" : "var(--text-sub)";
+    toggleBtn.style.borderColor = isEnabled ? "rgba(0,200,83,0.45)" : "var(--border-soft)";
+
+    $("admOtaMsg").textContent = ota.message || "每 30 分钟自动对比 GitHub 最新版本";
+    if (ota.state === "check_error" || ota.state === "stage_error") {
+      $("admOtaMsg").style.color = "#fca5a5";
+    } else if (ota.state === "restarting" || ota.state === "up_to_date") {
+      $("admOtaMsg").style.color = "#4ade80";
+    } else if (ota.state === "update_available" || ota.state === "staged_waiting_idle" || ota.state === "requires_docker_rebuild") {
+      $("admOtaMsg").style.color = "#fbbf24";
+    } else {
+      $("admOtaMsg").style.color = "var(--text-main)";
+    }
+
+    const parts = [];
+    if (ota.github_repo) parts.push("源仓 " + ota.github_repo + "@" + (ota.github_branch || "main"));
+    if (ota.check_interval_sec) parts.push("周期 " + Math.round(ota.check_interval_sec / 60) + " 分钟");
+    if (ota.remote_version) parts.push("GitHub 最新 v" + ota.remote_version);
+    if (ota.last_check_ms && ota.last_check_ms > 0) {
+      parts.push("上次巡检 " + fmtDateTimeFull(ota.last_check_ms));
+    } else {
+      parts.push("启动 45s 后自动首检");
+    }
+    if (ota.last_rollback_reason) {
+      parts.push("保护记录：" + ota.last_rollback_reason);
+    }
+    $("admOtaSub").textContent = parts.join(" · ");
+  }
+
   async function openAdminModalAndRefresh() {
     $("adminModal").classList.add("open");
     try {
@@ -3902,6 +4067,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       statusData = st;
       if (st && st.live_vehicle !== undefined) liveVehicleData = st.live_vehicle;
       renderTopBar();
+      renderAdminOtaPanel(st && st.ota);
       $("admOutput").textContent = JSON.stringify(redactStatusForAdminDisplay(st), null, 2);
     } catch (err) {
       $("admOutput").textContent = "获取失败：" + err.message;
@@ -3910,11 +4076,233 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   $("btnAdminModal").addEventListener("click", openAdminModalAndRefresh);
   $("statStorageWrap").addEventListener("click", openAdminModalAndRefresh);
 
+  $("admOtaToggleBtn").addEventListener("click", async () => {
+    const nextEnabled = !(latestOtaState && latestOtaState.enabled);
+    try {
+      const r = await apiFetch("./api/ota/config", { method: "POST", json: { enabled: nextEnabled } });
+      renderAdminOtaPanel(r);
+    } catch (err) {
+      $("admOtaMsg").textContent = "切换自动热更开关失败：" + err.message;
+    }
+  });
+
+  $("admOtaCheckBtn").addEventListener("click", async () => {
+    const btn = $("admOtaCheckBtn");
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "正在检查 GitHub...";
+    $("admOtaMsg").style.color = "var(--text-main)";
+    $("admOtaMsg").textContent = "正在连接 GitHub 官方发布仓对比版本与文件 SHA-256...";
+    try {
+      let r = await apiFetch("./api/ota/check", { method: "POST", json: { force_restart: false } });
+      renderAdminOtaPanel(r);
+      if (r && r.action === "staged_waiting_idle" && r.target_version) {
+        if (window.confirm("新版本 v" + r.target_version + " 已下载校验就绪！当前检测到行程/缓冲进行中，是否不等停车立即热重启切换？")) {
+          r = await apiFetch("./api/ota/check", { method: "POST", json: { force_restart: true } });
+          renderAdminOtaPanel(r);
+        }
+      }
+      if (r && r.action === "restarting") {
+        btn.textContent = "正在热重启...";
+        setTimeout(async () => {
+          try {
+            await openAdminModalAndRefresh();
+            await reloadAllData(true);
+          } catch (_e) {}
+          btn.disabled = false;
+          btn.textContent = origTxt;
+        }, 2000);
+        return;
+      }
+    } catch (err) {
+      $("admOtaMsg").style.color = "#fca5a5";
+      $("admOtaMsg").textContent = "检查更新失败：" + err.message;
+    }
+    btn.disabled = false;
+    btn.textContent = origTxt;
+  });
+
+  // ====== 采集诊断日志查看与一键脱敏导出 ======
+  let diagBoundTripId = null;
+  let diagActiveMode = "6";
+  let latestDiagReportText = "";
+
+  function classifyDiagTagClass(act, rc) {
+    if (act === "api_error" || rc === "API_ERROR") return "dg-err";
+    if (rc === "NO_GPS_COORD" || rc === "STS_BACKWARD" || rc === "JUMP_MAX_DIST" || rc === "JUMP_HIGH_SPEED" || rc === "START_NO_GPS" || rc === "PARK_DRIFT_FILTERED") return "dg-warn";
+    if (act === "pre_drive_ready" || act === "parked_boost" || act === "boost_wake") return "dg-pre";
+    if (act === "trip_started" || act === "point_recorded" || act === "trip_completed") return "dg-good";
+    return "dg-idle";
+  }
+
+  function syncDiagModeButtons() {
+    const tripBtn = $("diagTripPill");
+    if (tripBtn) {
+      tripBtn.style.display = diagBoundTripId ? "inline-block" : "none";
+      if (diagBoundTripId) {
+        tripBtn.textContent = "行程 #" + diagBoundTripId + " (-15m~+5m)";
+      }
+    }
+    document.querySelectorAll("#diagRangePills .diag-pill").forEach(btn => {
+      btn.classList.toggle("active", btn.getAttribute("data-mode") === diagActiveMode);
+    });
+  }
+
+  async function loadDiagLogs() {
+    const box = $("diagTableContainer");
+    box.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-sub);">正在读取采集诊断日志...</div>';
+    const abnormal = $("diagAbnormalOnly").checked ? "true" : "false";
+    let qs = "abnormal_only=" + abnormal + "&limit=900";
+    if (diagActiveMode === "trip" && diagBoundTripId) {
+      qs += "&trip_id=" + encodeURIComponent(diagBoundTripId);
+    } else {
+      const hrs = Number(diagActiveMode) || 6;
+      qs += "&hours=" + encodeURIComponent(hrs);
+    }
+    try {
+      const res = await apiFetch("./api/diag/logs?" + qs);
+      latestDiagReportText = (res && res.report_text) ? String(res.report_text) : "";
+      const sum = (res && res.summary) || {};
+      $("dgKpiTotal").textContent = sum.total_count != null ? (sum.total_count + " 条") : "0 条";
+      $("dgKpiOk").textContent = sum.appended_count != null ? String(sum.appended_count) : "0";
+      $("dgKpiRej").textContent = sum.rejected_count != null ? String(sum.rejected_count) : "0";
+      $("dgKpiErr").textContent = sum.api_error_count != null ? String(sum.api_error_count) : "0";
+      $("dgKpiGap").textContent = sum.max_gap_sec != null ? (sum.max_gap_sec + "s") : "--";
+
+      if (res && res.trip) {
+        $("diagNoticeBar").textContent =
+          "当前聚焦行程 #" + res.trip.id + "（" + res.trip.start_time_bj + " ~ " + res.trip.end_time_bj +
+          "，自动向前扩展 15 分钟以包含发车前休眠/预唤醒记录）· 已自动脱敏不含经纬度。";
+      } else {
+        $("diagNoticeBar").textContent =
+          "时间窗：" + (sum.start_time_bj || "--") + " ~ " + (sum.end_time_bj || "--") +
+          " · 日志已自动隐藏完整 VIN 且完全不含经纬度坐标，可放心一键复制发送分析。";
+      }
+
+      const logs = (res && Array.isArray(res.logs)) ? res.logs : [];
+      if (!logs.length) {
+        box.innerHTML = '<div style="padding:24px;text-align:center;color:var(--text-sub);">当前筛选时间窗内暂无匹配的采集日志记录</div>';
+        return;
+      }
+      let html = '<table class="diag-table"><thead><tr>' +
+        '<th>采样时间 (北京)</th><th>距上拍</th><th>车机sts延迟</th><th>状态 / 原因码</th>' +
+        '<th>挡位·车速·电·锁·空调</th><th>里程 / 油电</th><th>GPS / 位移</th><th>下次等待</th><th>备注</th>' +
+        '</tr></thead><tbody>';
+      for (let i = logs.length - 1; i >= 0; i--) {
+        const it = logs[i];
+        const gapTxt = it.gap_prev_sec != null ? (Math.round(it.gap_prev_sec) + "s") : "--";
+        const gapStyle = (it.gap_prev_sec != null && it.gap_prev_sec > 240) ? ' style="color:#fbbf24;font-weight:700;"' : '';
+        const lagTxt = it.sts_lag_sec != null ? ((it.sts_lag_sec >= 0 ? "+" : "") + Math.round(it.sts_lag_sec) + "s") : "--";
+        const tagCls = classifyDiagTagClass(it.action, it.reason_code);
+        const gTxt = it.gear || "-";
+        const spdTxt = it.speed_kmh != null ? (Math.round(it.speed_kmh) + "km/h") : "-";
+        const vsTxt = it.vehicle_state != null ? ("v" + it.vehicle_state) : "-";
+        const lkTxt = it.locked === 1 ? "闭锁" : (it.locked === 0 ? "解锁" : "-");
+        const acTxt = it.ac_on === 1 ? "空调开" : (it.ac_on === 0 ? "空调关" : "-");
+        const vehTxt = gTxt + " · " + spdTxt + " · " + vsTxt + " · " + lkTxt + " · " + acTxt;
+        let odoTxt = it.mileage_km != null ? (Number(it.mileage_km).toFixed(1) + "km") : "--";
+        if (it.soc != null) odoTxt += " / 电" + Number(it.soc).toFixed(1) + "%";
+        if (it.fuel_soc != null) odoTxt += "·油" + Number(it.fuel_soc).toFixed(1) + "%";
+        let gpsTxt = it.has_gps ? '<span style="color:#4ade80;">有效</span>' : '<span style="color:#fbbf24;">无坐标</span>';
+        if (it.dist_prev_m != null) gpsTxt += " (" + Number(it.dist_prev_m).toFixed(1) + "m)";
+        const nxtTxt = it.next_wait_sec != null ? (it.next_wait_sec + "s") : "--";
+        const noteStr = (it.trip_id != null ? ("#" + it.trip_id + " ") : "") + (it.note || "");
+        html += '<tr>' +
+          '<td>' + escHtml(it.poll_time_bj) + '</td>' +
+          '<td' + gapStyle + '>' + escHtml(gapTxt) + '</td>' +
+          '<td>' + escHtml(lagTxt) + '</td>' +
+          '<td><span class="dg-tag ' + tagCls + '">' + escHtml(it.action + " / " + it.reason_code) + '</span></td>' +
+          '<td>' + escHtml(vehTxt) + '</td>' +
+          '<td>' + escHtml(odoTxt) + '</td>' +
+          '<td>' + gpsTxt + '</td>' +
+          '<td>' + escHtml(nxtTxt) + '</td>' +
+          '<td style="color:var(--text-sub);">' + escHtml(noteStr.trim()) + '</td>' +
+          '</tr>';
+      }
+      html += '</tbody></table>';
+      box.innerHTML = html;
+    } catch (err) {
+      box.innerHTML = '<div style="padding:20px;text-align:center;color:#fca5a5;">读取日志失败：' + escHtml(err.message) + '</div>';
+    }
+  }
+
+  function openDiagModal(forTripId) {
+    if (forTripId) {
+      diagBoundTripId = Number(forTripId);
+      diagActiveMode = "trip";
+    } else if (!diagBoundTripId && diagActiveMode === "trip") {
+      diagActiveMode = "6";
+    }
+    syncDiagModeButtons();
+    $("diagModal").classList.add("open");
+    loadDiagLogs();
+  }
+
+  $("btnDiagModal").addEventListener("click", () => openDiagModal(null));
+  $("dtDiagBtn").addEventListener("click", () => {
+    if (selectedTripId) openDiagModal(selectedTripId);
+    else openDiagModal(null);
+  });
+  document.querySelectorAll("#diagRangePills .diag-pill").forEach(btn => {
+    btn.addEventListener("click", () => {
+      diagActiveMode = btn.getAttribute("data-mode") || "6";
+      syncDiagModeButtons();
+      loadDiagLogs();
+    });
+  });
+  $("diagAbnormalOnly").addEventListener("change", loadDiagLogs);
+  $("diagRefreshBtn").addEventListener("click", loadDiagLogs);
+  $("diagCopyBtn").addEventListener("click", async () => {
+    if (!latestDiagReportText) {
+      await loadDiagLogs();
+    }
+    if (!latestDiagReportText) return;
+    const copyBtn = $("diagCopyBtn");
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(latestDiagReportText);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = latestDiagReportText;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      const orig = copyBtn.textContent;
+      copyBtn.textContent = "✓ 已复制脱敏日志";
+      setTimeout(() => { copyBtn.textContent = orig; }, 2000);
+    } catch (_e) {
+      window.alert("复制失败，请点击右侧「下载 .log」保存文件");
+    }
+  });
+  $("diagDownloadBtn").addEventListener("click", async () => {
+    if (!latestDiagReportText) {
+      await loadDiagLogs();
+    }
+    if (!latestDiagReportText) return;
+    const blob = new Blob([latestDiagReportText], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16);
+    a.href = url;
+    a.download = (diagActiveMode === "trip" && diagBoundTripId)
+      ? ("leapauto-trip-" + diagBoundTripId + "-diag-" + stamp + ".log")
+      : ("leapauto-poller-diag-" + stamp + ".log");
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
   $("admRefresh").addEventListener("click", async () => {
     const st = await apiFetch("./api/status");
     statusData = st;
     if (st && st.live_vehicle !== undefined) liveVehicleData = st.live_vehicle;
     renderTopBar();
+    renderAdminOtaPanel(st && st.ota);
     $("admOutput").textContent = JSON.stringify(redactStatusForAdminDisplay(st), null, 2);
   });
   $("admPollOnce").addEventListener("click", async () => {

@@ -46,7 +46,7 @@
 1. 用电脑浏览器打开「离谱汽车」官方公开发布仓首页：  
    **`https://github.com/stephenwang1011/lpauto-release`**
 2. 点击页面右上角绿色按钮 **`<> Code`** → 在下拉菜单点击 **`Download ZIP`**，将压缩包下载到电脑并解压。
-3. 打开解压后的文件夹，找到 **`lp-tracker-ms`** 目录。点进去确认包含以下 **12 个部署文件**（等会儿上传时全部要用到，特别是 `Dockerfile`、`ms_deploy.json` 和 `web_ui.py` 千万别漏）：
+3. 打开解压后的文件夹，找到 **`lp-tracker-ms`** 目录。点进去确认包含以下 **14 个部署文件**（等会儿上传时全部要用到，特别是 `Dockerfile`、`ms_deploy.json`、`bootstrap.py`、`ota_updater.py` 和 `web_ui.py` 千万别漏；自 `v6.3.3` 起部署一次后支持每 30 分钟自动从 GitHub 无感热更新）：
 
 | 文件名 | 作用说明 |
 | --- | --- |
@@ -54,7 +54,9 @@
 | `ms_deploy.json` | **必传**：魔搭「快速创建并部署」一键识别配置文件（自动锁定 Docker 模式、免费 CPU 与 `7860` 端口） |
 | `README.md` | **必传**：魔搭创空间卡片元数据头（Docker 规范：不声明 `entry_file: app.py`，由 `Dockerfile` 接管入口）与说明文档 |
 | `requirements.txt` | **必传**：轻量 Python 运行依赖清单（约 20 秒极速完成构建） |
-| `tracker-version.json` | **必传**：采集服务端版本号与更新摘要清单 |
+| `tracker-version.json` | **必传**：采集服务端版本号、更新摘要与逐文件 SHA-256 校验清单 |
+| `bootstrap.py` | **必传**：持久盘热更版本仲裁启动器与防变砖异常自动回滚看门狗 |
+| `ota_updater.py` | **必传**：每 30 分钟自动对比 GitHub 最新版、逐文件 SHA-256 校验与驻车空闲 0.5s 无感热更引擎 |
 | `app.py` | **必传**：FastAPI 接口 + `/mnt/workspace` 持久盘自动挂载主入口 |
 | `web_ui.py` | **必传**：内置 Web 智能座舱行程地图、动态回放与充电账单可视化工作台（带首屏密码锁） |
 | `db.py` | **必传**：SQLite WAL 持久化加密存储层 |
@@ -101,7 +103,7 @@
    - **创空间英文名称**：如 `lp-tracker`
    - **可见性**：选择 **「体验公开、代码仓库不可见」** 或 **「公开」**
    - *(若页面此时已有「接入 SDK」选项，请直接选 **`Docker`** + 免费 **`CPU`**)*
-2. 上传空间文件：进入「空间文件 → 添加文件 → 上传文件」，打开电脑上的 `lp-tracker-ms` 文件夹，把里面的 **`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`tracker-version.json`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py` 共 12 个文件**全部选中拖入上传框（确保 `Dockerfile` 和 `app.py` 直接位于创空间根目录，不要多套一层子文件夹）。
+2. 上传空间文件：进入「空间文件 → 添加文件 → 上传文件」，打开电脑上的 `lp-tracker-ms` 文件夹，把里面的 **`Dockerfile`、`ms_deploy.json`、`README.md`、`requirements.txt`、`tracker-version.json`、`bootstrap.py`、`ota_updater.py`、`app.py`、`web_ui.py`、`guide.html`、`db.py`、`leap_client.py`、`poller.py`、`service.py` 共 14 个文件**全部选中拖入上传框（确保 `Dockerfile` 和 `app.py` 直接位于创空间根目录，不要多套一层子文件夹）。
 3. **关键避坑 ——「下一步：部署设置」必选 `Docker`**：
    - 文件上传后点击 **「下一步：部署设置」** 时，**「应用部署框架 / SDK 类型」默认勾选的是 `Gradio` 或 `Static`，请务必手动切换为 `Docker`**！（千万别保留默认的 `Gradio` 或 `Static`，否则下一步确认页会红字拦截报错：**`部署入口文件 缺失：识别到当前配置的启动文件与选择的框架不匹配`**；若 `Docker` 选项置灰不可点，请先完成第 2 步绑定阿里云免费实名认证）；
    - **云资源**：选择免费的 **`CPU` 基础档（2vCPU · 8GB/16GB 免费资源）**。
@@ -258,7 +260,7 @@
 3. 期望创空间英文名称：lp-tracker
 
 请严格按以下经实测验证的魔搭官方 OpenAPI v1 流程自动执行（全程仅在系统临时目录中操作，严禁将我的令牌写入项目文件或日志，执行完毕后彻底删除本地临时克隆目录与环境变量）：
-1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, tracker-version.json, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
+1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, tracker-version.json, bootstrap.py, ota_updater.py, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
 2) 调用 GET https://modelscope.cn/openapi/v1/users/me（Authorization: Bearer <令牌>，取 data.username）获取我的魔搭用户名（owner）；再调用 GET https://modelscope.cn/openapi/v1/studios/hardware?sdk_type=docker（Authorization: Bearer <令牌>）获取当前账号可用的免费 CPU 规格名称（取 resource_type=="free" 的 name，如 platform/2v-cpu-8g-mem 或 platform/2v-cpu-16g-mem，严禁选用任何 paid/ 付费机型）；
 3) 先调用 GET https://modelscope.cn/openapi/v1/studios/<owner>/lp-tracker 检查空间是否已存在：若不存在则调用 POST https://modelscope.cn/openapi/v1/studios 创建创空间（owner=我的用户名，repo_name="lp-tracker"，display_name="LP Tracker"，sdk_type="docker"，visibility="protected" 体验公开代码仓库不可见，hardware=第2步查到的免费 CPU 规格）；若已存在同名空间则直接复用，并调用 PATCH https://modelscope.cn/openapi/v1/studios/<owner>/lp-tracker/settings（JSON: {"sdk_type": "docker", "visibility": "protected", "hardware": "<第2步查到的免费CPU规格>"}）确保框架纠偏为 docker；
 4) 在临时目录克隆 https://oauth2:<令牌>@www.modelscope.cn/studios/<owner>/lp-tracker.git，将 lp-tracker-ms 的全部部署文件直接覆盖至仓库根目录（确保 Dockerfile 与 app.py 位于根目录），commit 并 git push 到 master 分支；

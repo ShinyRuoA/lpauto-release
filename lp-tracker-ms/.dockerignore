@@ -10,4 +10,5 @@ tests/
 .env
 .env.*
 data/
+.local_data/
 .git/

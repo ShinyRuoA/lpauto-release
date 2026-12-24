@@ -2,17 +2,20 @@
 
 采集策略：
 1. 行车态（挂 D/R 档或车速 > 0 或里程推进）：每 POLL_DRIVING_SEC（默认 15s）采样一次；
-2. 上电待命、停车结单缓冲期、或 App 打开/解锁联动预备（5 分钟）：每 POLL_STANDBY_SEC（默认 30s）采样一次；
-3. 白天停车休眠态（07:00~23:30 北京时间）：每 POLL_PARKED_SEC（默认 90s）并叠加 ±15% 随机抖动（约 76~104s），既可捕捉前 1 公里内起步又打破固定秒表特征；
-4. 深夜静默休眠态（23:30~07:00 北京时间）：自动降频至 POLL_NIGHT_PARKED_SEC（默认 600s / 10 分钟）叠加随机抖动，大幅压低全天请求量；
-5. 过滤 GPS 异常跳变与原地重复噪点；回 P 档静止满 PARK_FINISH_SEC（默认 120s）自动结单。
+2. 临战预备态（检测到车辆解锁、车门/尾门开启、或远程/预约空调开启前 25 分钟）：每 POLL_PRE_DRIVE_SEC（默认 20s）采样一次，零延迟捕捉起步；
+3. 上电待命、停车结单缓冲期、或 App/蓝牙唤醒预备（5 分钟）：每 POLL_STANDBY_SEC（默认 30s）采样一次；
+4. 日间停车休眠态（05:00~00:30 北京时间）：每 POLL_PARKED_SEC（默认 90s）并叠加 ±15% 随机抖动（约 76~104s），覆盖早 5 点出行与午夜晚归；
+5. 凌晨静默休眠态（00:30~05:00 北京时间）：降频至 POLL_NIGHT_PARKED_SEC（默认 180s / 3 分钟）叠加随机抖动，兼顾低请求量与凌晨突发出行前段轨迹完整性；
+6. 过滤 GPS 异常跳变与原地重复噪点；回 P 档未下电且未充电静止满 PARK_FINISH_SEC（默认 1800s / 30 分钟）自动结单，锁车下电或插枪充电立即结单。
 """
 
 from __future__ import annotations
 
+from collections import deque
 import json
 import os
 import random
+import re
 import threading
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -84,15 +87,17 @@ def export_energy_slices(buckets: Dict[int, List[float]], max_buckets: int = 288
 @dataclass
 class PollerConfig:
     driving_interval_sec: int = 15
+    pre_drive_interval_sec: int = 20
     standby_interval_sec: int = 30
     charging_interval_sec: int = 90
     parked_interval_sec: int = 90
-    night_parked_interval_sec: int = 600
-    night_start_minute: int = 23 * 60 + 30  # 23:30 Asia/Shanghai
-    night_end_minute: int = 7 * 60  # 07:00 Asia/Shanghai
+    night_parked_interval_sec: int = 180
+    night_start_minute: int = 30  # 00:30 Asia/Shanghai
+    night_end_minute: int = 5 * 60  # 05:00 Asia/Shanghai
     parked_jitter_ratio: float = 0.15
     boost_duration_sec: int = 300
-    park_finish_sec: int = 120
+    park_finish_sec: int = 1800
+    ac_pre_drive_max_ms: int = 25 * 60 * 1000
     min_move_meters: float = 5.0
     stationary_heartbeat_ms: int = 60_000
     max_jump_km: float = 500.0
@@ -121,13 +126,14 @@ class PollerConfig:
 
         return cls(
             driving_interval_sec=_env_int("POLL_DRIVING_SEC", 15, 5, 120),
+            pre_drive_interval_sec=_env_int("POLL_PRE_DRIVE_SEC", 20, 10, 120),
             standby_interval_sec=_env_int("POLL_STANDBY_SEC", 30, 10, 300),
             charging_interval_sec=_env_int("POLL_CHARGING_SEC", 90, 30, 600),
             parked_interval_sec=_env_int("POLL_PARKED_SEC", 90, 30, 1800),
-            night_parked_interval_sec=_env_int("POLL_NIGHT_PARKED_SEC", 600, 60, 3600),
+            night_parked_interval_sec=_env_int("POLL_NIGHT_PARKED_SEC", 180, 60, 3600),
             parked_jitter_ratio=_env_float("POLL_JITTER_RATIO", 0.15, 0.0, 0.40),
             boost_duration_sec=_env_int("POLL_BOOST_DURATION_SEC", 300, 60, 600),
-            park_finish_sec=_env_int("PARK_FINISH_SEC", 120, 30, 900),
+            park_finish_sec=_env_int("PARK_FINISH_SEC", 1800, 30, 7200),
         )
 
 
@@ -194,11 +200,16 @@ class TripSegmentProcessor:
         self._last_sample_by_vin: Dict[str, TelemetrySample] = {}
         self._parked_since_by_vin: Dict[str, int] = {}
         self._parked_end_ts_by_vin: Dict[str, int] = {}
+        self._parked_end_soc_by_vin: Dict[str, Optional[float]] = {}
+        self._parked_end_fuel_soc_by_vin: Dict[str, Optional[float]] = {}
         self._gps_dist_by_trip_id: Dict[int, float] = {}
         self._charge_watch_by_vin: Dict[str, Dict[str, Any]] = {}
         self._parked_watch_by_vin: Dict[str, Dict[str, Any]] = {}
         self._last_health_snap_by_vin: Dict[str, Tuple[str, bool, Optional[float]]] = {}
         self._resumed_vins: set[str] = set()
+        self._checked_cooldown_meta_vins: set[str] = set()
+        self._pre_drive_until_ms_by_vin: Dict[str, int] = {}
+        self._ac_on_since_ms_by_vin: Dict[str, int] = {}
         self._boost_until_ms: int = 0
 
     def latest_sample(self, vin: Optional[str] = None) -> Optional[TelemetrySample]:
@@ -213,6 +224,101 @@ class TripSegmentProcessor:
 
     def clear_samples(self) -> None:
         self._last_sample_by_vin.clear()
+        self._pre_drive_until_ms_by_vin.clear()
+        self._ac_on_since_ms_by_vin.clear()
+        self._boost_until_ms = 0
+
+    def _clear_parked_cooldown_snapshot(self, vin: str) -> None:
+        self._parked_since_by_vin.pop(vin, None)
+        self._parked_end_ts_by_vin.pop(vin, None)
+        self._parked_end_soc_by_vin.pop(vin, None)
+        self._parked_end_fuel_soc_by_vin.pop(vin, None)
+        if vin and vin not in self._checked_cooldown_meta_vins:
+            self._checked_cooldown_meta_vins.add(vin)
+            try:
+                if self.db.get_meta(f"runtime_park_cooldown_{vin}", ""):
+                    self.db.set_meta(f"runtime_park_cooldown_{vin}", "")
+            except Exception:
+                pass
+
+    def _ensure_park_cooldown_resumed(
+        self,
+        vin: str,
+        trip_id: int,
+        active_trip: Dict[str, Any],
+        last_pt: Optional[Dict[str, Any]],
+        sample: TelemetrySample,
+        prev_sample: Optional[TelemetrySample],
+    ) -> None:
+        if not vin or vin in self._parked_since_by_vin:
+            return
+        max_window_ms = max(2 * 3_600_000, self.config.park_finish_sec * 2000)
+        if vin not in self._checked_cooldown_meta_vins:
+            self._checked_cooldown_meta_vins.add(vin)
+            raw_cd = ""
+            try:
+                raw_cd = self.db.get_meta(f"runtime_park_cooldown_{vin}", "")
+                if raw_cd:
+                    self.db.set_meta(f"runtime_park_cooldown_{vin}", "")
+            except Exception:
+                raw_cd = ""
+            if raw_cd:
+                try:
+                    cd = json.loads(raw_cd)
+                    saved_tid = int(cd.get("trip_id") or 0)
+                    since_ms = int(cd.get("since_ms") or 0)
+                    end_ts_ms = int(cd.get("end_ts_ms") or since_ms)
+                    saved_odo = float(cd["mileage_km"]) if cd.get("mileage_km") is not None else None
+                    same_spot = (
+                        saved_odo is None
+                        or sample.mileage_km is None
+                        or abs(sample.mileage_km - saved_odo) < 0.2
+                    )
+                    if (
+                        (saved_tid <= 0 or saved_tid == trip_id)
+                        and same_spot
+                        and since_ms > 0
+                        and 0 <= (sample.received_at_ms - since_ms) <= max_window_ms
+                    ):
+                        self._parked_since_by_vin[vin] = since_ms
+                        self._parked_end_ts_by_vin[vin] = end_ts_ms if end_ts_ms > 0 else since_ms
+                        self._parked_end_soc_by_vin[vin] = (
+                            float(cd["end_soc"]) if cd.get("end_soc") is not None else None
+                        )
+                        self._parked_end_fuel_soc_by_vin[vin] = (
+                            float(cd["end_fuel_soc"]) if cd.get("end_fuel_soc") is not None else None
+                        )
+                        return
+                except Exception:
+                    pass
+
+        # 硬崩溃（SIGKILL 未执行 flush_runtime_watches）兜底：
+        # 仅当行程至少已产生 >=2 个轨迹点（排除 point_count==1 刚借用发车前 P 挡起点种子点尚未移动 5 米的场景）、
+        # 同车位里程一致，且最后已存轨迹点已是明确的 P 挡 0 km/h 停稳点时，自动从该点反推原始停稳快照
+        if prev_sample is None and last_pt is not None and int(active_trip.get("point_count") or 0) >= 2:
+            pt_gear = str(last_pt.get("gear") or "").strip().upper()
+            pt_speed = float(last_pt["speed_kmh"]) if last_pt.get("speed_kmh") is not None else 0.0
+            pt_ts = int(last_pt.get("ts_ms") or 0)
+            trip_end_odo = float(active_trip["end_mileage"]) if active_trip.get("end_mileage") is not None else None
+            same_odo = (
+                trip_end_odo is None
+                or sample.mileage_km is None
+                or abs(sample.mileage_km - trip_end_odo) < 0.2
+            )
+            if same_odo and pt_gear in {"P", "PARK", "P挡", "0"} and pt_speed <= 0.0 and pt_ts > 0:
+                if 0 <= (sample.received_at_ms - pt_ts) <= max_window_ms:
+                    self._parked_since_by_vin[vin] = pt_ts
+                    self._parked_end_ts_by_vin[vin] = pt_ts
+                    self._parked_end_soc_by_vin[vin] = (
+                        float(last_pt["soc"])
+                        if last_pt.get("soc") is not None
+                        else (float(active_trip["end_soc"]) if active_trip.get("end_soc") is not None else None)
+                    )
+                    self._parked_end_fuel_soc_by_vin[vin] = (
+                        float(last_pt["fuel_soc"])
+                        if last_pt.get("fuel_soc") is not None
+                        else (float(active_trip["end_fuel_soc"]) if active_trip.get("end_fuel_soc") is not None else None)
+                    )
 
     def _ensure_runtime_watches_resumed(
         self,
@@ -423,6 +529,21 @@ class TripSegmentProcessor:
             except Exception:
                 pass
 
+        for vin, p_since in list(self._parked_since_by_vin.items()):
+            try:
+                active = self.db.get_active_trip(vin)
+                cd_payload = {
+                    "trip_id": int(active["id"]) if active else 0,
+                    "since_ms": int(p_since),
+                    "end_ts_ms": int(self._parked_end_ts_by_vin.get(vin) or p_since),
+                    "end_soc": self._parked_end_soc_by_vin.get(vin),
+                    "end_fuel_soc": self._parked_end_fuel_soc_by_vin.get(vin),
+                    "mileage_km": active.get("end_mileage") if active else None,
+                }
+                self.db.set_meta(f"runtime_park_cooldown_{vin}", json.dumps(cd_payload, separators=(",", ":")))
+            except Exception:
+                pass
+
     def activate_boost(self, duration_sec: Optional[int] = None, now_epoch_ms: Optional[int] = None) -> int:
         dur = self.config.boost_duration_sec if duration_sec is None else max(60, min(600, int(duration_sec)))
         cur_ms = now_ms() if now_epoch_ms is None else int(now_epoch_ms)
@@ -476,31 +597,46 @@ class TripSegmentProcessor:
 
         return round(gps_dist, 3)
 
+    def _valid_for_trip_detailed(
+        self,
+        last_pt: Optional[Dict[str, Any]],
+        sample: TelemetrySample,
+    ) -> Tuple[bool, float, str, str]:
+        """校验新点是否可追加到当前行程，返回 (是否有效, 距上一点位移米, 诊断原因码, 诊断备注)。"""
+        if sample.lat is None or sample.lon is None:
+            return False, 0.0, "NO_GPS_COORD", "lat_lon_missing_or_zero"
+        if last_pt is None:
+            return True, 0.0, "FIRST_PT", ""
+        prev_lat = float(last_pt["lat"])
+        prev_lon = float(last_pt["lon"])
+        prev_ts = int(last_pt["ts_ms"])
+        if sample.ts_ms < prev_ts:
+            return False, 0.0, "STS_BACKWARD", f"sts_back={(prev_ts - sample.ts_ms) // 1000}s"
+        dist_km = haversine_km(prev_lat, prev_lon, sample.lat, sample.lon)
+        elapsed_ms = sample.ts_ms - prev_ts
+        if 0 <= elapsed_ms <= self.config.max_jump_window_ms and dist_km > self.config.max_jump_km:
+            return False, 0.0, "JUMP_MAX_DIST", f"jump={dist_km:.1f}km"
+        if elapsed_ms >= 1000:
+            implied_speed = dist_km / (elapsed_ms / 3_600_000.0)
+            if implied_speed > self.config.max_plausible_speed_kmh and dist_km > 0.3:
+                return False, 0.0, "JUMP_HIGH_SPEED", f"implied={implied_speed:.0f}km/h,dist={dist_km:.2f}km"
+        return True, dist_km * 1000.0, "VALID", ""
+
     def _valid_for_trip(
         self,
         last_pt: Optional[Dict[str, Any]],
         sample: TelemetrySample,
     ) -> Tuple[bool, float]:
         """校验新点是否可追加到当前行程，返回 (是否有效, 距上一点位移米)。"""
-        if sample.lat is None or sample.lon is None:
-            return False, 0.0
-        if last_pt is None:
-            return True, 0.0
-        prev_lat = float(last_pt["lat"])
-        prev_lon = float(last_pt["lon"])
-        prev_ts = int(last_pt["ts_ms"])
-        if sample.ts_ms < prev_ts:
-            return False, 0.0
-        if is_location_jump(prev_lat, prev_lon, prev_ts, sample.lat, sample.lon, sample.ts_ms, self.config):
-            return False, 0.0
-        dist_m = haversine_km(prev_lat, prev_lon, sample.lat, sample.lon) * 1000.0
-        return True, dist_m
+        valid, dist_m, _, _ = self._valid_for_trip_detailed(last_pt, sample)
+        return valid, dist_m
 
     def process_sample(self, sample: TelemetrySample) -> Dict[str, Any]:
         """处理单次车况样本，返回本次处理结果与建议下次轮询间隔（秒）。"""
         vin = sample.vin
         prev_sample = self._last_sample_by_vin.get(vin)
         active_trip = self.db.get_active_trip(vin)
+        event_res_ts = sample.received_at_ms if sample.received_at_ms > 0 else sample.ts_ms
 
         mileage_moved = (
             prev_sample is not None
@@ -514,10 +650,14 @@ class TripSegmentProcessor:
         point_recorded = False
         trip_id: Optional[int] = int(active_trip["id"]) if active_trip else None
         action = "parked_idle"
+        reason_code = "DAY_IDLE_90S"
+        diag_dist_m: Optional[float] = None
+        diag_note = ""
 
         if effective_driving:
-            self._parked_since_by_vin.pop(vin, None)
-            self._parked_end_ts_by_vin.pop(vin, None)
+            self._clear_parked_cooldown_snapshot(vin)
+            self._pre_drive_until_ms_by_vin.pop(vin, None)
+            self._ac_on_since_ms_by_vin.pop(vin, None)
             self._boost_until_ms = 0
 
             if active_trip is None:
@@ -604,6 +744,9 @@ class TripSegmentProcessor:
                 active_trip = self.db.get_active_trip(vin)
                 point_recorded = start_ref.lat is not None and start_ref.lon is not None
                 action = "trip_started"
+                reason_code = "SEED_AND_START" if seed_sample is not None else (
+                    "START_NO_GPS" if not point_recorded else "START_DIRECT"
+                )
 
                 if seed_sample is None and active_trip is not None:
                     init_dist = self._compute_distance_km(active_trip, None, sample, record_gps_step=False)
@@ -619,7 +762,10 @@ class TripSegmentProcessor:
                 # 如果起跑点来自 prev_sample，则继续尝试写入本次 sample
                 if seed_sample is not None and active_trip is not None:
                     last_pt = self.db.get_last_point(trip_id)
-                    valid, dist_m = self._valid_for_trip(last_pt, sample)
+                    valid, dist_m, inv_code, inv_note = self._valid_for_trip_detailed(last_pt, sample)
+                    diag_dist_m = dist_m
+                    if not valid and inv_note:
+                        diag_note = f"cur_pt={inv_code}({inv_note})"
                     if valid and (last_pt is None or dist_m >= self.config.min_move_meters):
                         dist_km = self._compute_distance_km(active_trip, last_pt, sample)
                         self.db.append_point(trip_id, sample, distance_km=dist_km)
@@ -634,21 +780,27 @@ class TripSegmentProcessor:
                 assert trip_id is not None
                 last_pt = self.db.get_last_point(trip_id)
                 was_first_gps_point = last_pt is None
-                valid, dist_m = self._valid_for_trip(last_pt, sample)
+                valid, dist_m, inv_code, inv_note = self._valid_for_trip_detailed(last_pt, sample)
+                diag_dist_m = dist_m
                 if valid:
                     should_append = False
+                    append_reason = "OK_APPENDED"
                     if last_pt is None:
                         should_append = True
+                        append_reason = "FIRST_GPS_PT"
                     elif dist_m >= self.config.min_move_meters:
                         should_append = True
+                        append_reason = "OK_APPENDED"
                     elif sample.ts_ms - int(last_pt["ts_ms"]) >= self.config.stationary_heartbeat_ms:
                         should_append = True
+                        append_reason = "HEARTBEAT_60S"
 
                     if should_append:
                         dist_km = self._compute_distance_km(active_trip, last_pt, sample)
                         self.db.append_point(trip_id, sample, distance_km=dist_km)
                         point_recorded = True
                         action = "point_recorded"
+                        reason_code = append_reason
                         if was_first_gps_point:
                             try:
                                 self.db.auto_inherit_known_trip_locations(vin=vin)
@@ -656,16 +808,40 @@ class TripSegmentProcessor:
                                 pass
                     else:
                         action = "driving_dedup"
+                        reason_code = "DEDUP_LT_5M"
                 else:
                     action = "driving_invalid_coord"
+                    reason_code = inv_code
+                    diag_note = inv_note
 
             next_interval = self.config.driving_interval_sec
         else:
-            # 非行车态
+            # 非行车态：维护解锁、车门与远程空调预热状态
+            just_unlocked = (
+                prev_sample is not None
+                and prev_sample.locked is True
+                and sample.locked is False
+            )
+            if just_unlocked:
+                self._pre_drive_until_ms_by_vin[vin] = max(
+                    self._pre_drive_until_ms_by_vin.get(vin, 0),
+                    event_res_ts + self.config.boost_duration_sec * 1000,
+                )
+            elif sample.locked is True:
+                self._pre_drive_until_ms_by_vin.pop(vin, None)
+
+            if sample.ac_on is True and sample.charge_state != 1:
+                ac_since_ms = self._ac_on_since_ms_by_vin.setdefault(vin, event_res_ts)
+            else:
+                self._ac_on_since_ms_by_vin.pop(vin, None)
+                ac_since_ms = 0
+
             if active_trip is not None:
                 assert trip_id is not None
                 last_pt = self.db.get_last_point(trip_id)
-                valid, dist_m = self._valid_for_trip(last_pt, sample)
+                valid, dist_m, _, _ = self._valid_for_trip_detailed(last_pt, sample)
+                diag_dist_m = dist_m
+                self._ensure_park_cooldown_resumed(vin, trip_id, active_trip, last_pt, sample, prev_sample)
                 parked_since = self._parked_since_by_vin.get(vin)
                 is_stopped_speed = sample.speed_kmh is None or sample.speed_kmh <= 0.0
                 last_activity_ts = (
@@ -699,15 +875,50 @@ class TripSegmentProcessor:
                     and last_pt is not None
                     and sample.ts_ms > int(last_pt["ts_ms"])
                 )
+                charging_started_parked = (
+                    is_stopped_speed
+                    and sample.charge_state in (1, 2, 4, 5, 6)
+                )
+                prior_trip_end_soc: Optional[float] = (
+                    float(active_trip["end_soc"])
+                    if active_trip.get("end_soc") is not None
+                    else (
+                        float(last_pt["soc"])
+                        if (last_pt is not None and last_pt.get("soc") is not None)
+                        else None
+                    )
+                )
+                prior_trip_end_fuel_soc: Optional[float] = (
+                    float(active_trip["end_fuel_soc"])
+                    if active_trip.get("end_fuel_soc") is not None
+                    else None
+                )
                 updated_dist: Optional[float] = None
-                if valid and (last_pt is None or dist_m >= self.config.min_move_meters or is_final_park_stop_point):
+                # 严防 30 分钟 P 挡静止等待期间 GPS 静态多径漂移（>= 5m）穿透写点：
+                # 一旦明确挂入 P 挡且车速为 0，仅允许写入无前序点的首点或首次停稳收尾点（is_final_park_stop_point），后续静止漂移严格丢弃
+                allow_non_driving_point = (
+                    (last_pt is None or is_final_park_stop_point)
+                    if (explicitly_parked and is_stopped_speed)
+                    else (last_pt is None or dist_m >= self.config.min_move_meters)
+                )
+                if valid and allow_non_driving_point:
                     updated_dist = self._compute_distance_km(active_trip, last_pt, sample)
-                    self.db.append_point(trip_id, sample, distance_km=updated_dist)
+                    point_sample = sample
+                    if (
+                        charging_started_parked
+                        and prior_trip_end_soc is not None
+                        and sample.soc is not None
+                        and sample.soc > prior_trip_end_soc
+                    ):
+                        point_sample = replace(sample, soc=prior_trip_end_soc)
+                    self.db.append_point(trip_id, point_sample, distance_km=updated_dist)
                     point_recorded = True
 
-                # 三条件安全锁：挂 P 挡 + 车速为 0 + 整车已下电（1944 == 0）直接判定停稳结单，
-                # 避免下车锁车后仍硬等 120s 缓冲期导致 App 长时间误显示「正在行驶中」；
-                # 若整车仍通电（1944 == 1，如长红灯/路边临时停靠等人），继续保留 120s 防拆单缓冲期。
+                # 结单安全锁：
+                # 1. 挂 P 挡 + 车速为 0 + 整车已下电（1944 == 0）直接判定停稳结单（15s 内秒出轨迹）；
+                # 2. 车速为 0 + 已进入插枪/充电态（charge_state in 1,2,4,5,6）直接按插枪前电量结单，防止快充倒灌；
+                # 3. 挂 P 挡但整车仍通电且未插枪（如离车供电去洗手间/服务区简餐/接人），保留 1800s（30 分钟）防拆单缓冲期，
+                #    同时在首次挂 P 挡停稳第 0 秒记录到达快照（时间 + 电量 + 油量），若超时或后续下电未续驶，按第 0 秒快照干净结单。
                 powered_off_parked = (
                     explicitly_parked
                     and is_stopped_speed
@@ -717,13 +928,13 @@ class TripSegmentProcessor:
                     parked_since is not None
                     and (sample.received_at_ms - parked_since) >= self.config.park_finish_sec * 1000
                 )
-                if powered_off_parked or cooldown_elapsed or stale_after_restart:
+                if powered_off_parked or charging_started_parked or cooldown_elapsed or stale_after_restart:
                     final_dist = (
                         updated_dist
                         if updated_dist is not None
                         else self._compute_distance_km(active_trip, last_pt, sample, record_gps_step=False)
                     )
-                    if point_recorded:
+                    if point_recorded and parked_since is None:
                         parked_end_ts = sample.ts_ms
                     elif self._parked_end_ts_by_vin.get(vin):
                         parked_end_ts = self._parked_end_ts_by_vin[vin]
@@ -731,60 +942,172 @@ class TripSegmentProcessor:
                         parked_end_ts = last_activity_ts
                     else:
                         parked_end_ts = sample.ts_ms
+
+                    snap_soc = self._parked_end_soc_by_vin.get(vin)
+                    if snap_soc is not None:
+                        settled_end_soc: Optional[float] = snap_soc
+                    elif charging_started_parked and prior_trip_end_soc is not None:
+                        settled_end_soc = (
+                            min(prior_trip_end_soc, float(sample.soc))
+                            if sample.soc is not None
+                            else prior_trip_end_soc
+                        )
+                    elif stale_after_restart and prior_trip_end_soc is not None:
+                        settled_end_soc = prior_trip_end_soc
+                    else:
+                        settled_end_soc = sample.soc
+
+                    snap_fuel_soc = self._parked_end_fuel_soc_by_vin.get(vin)
+                    stationary_refueled = (
+                        not stale_after_restart
+                        and sample.fuel_soc is not None
+                        and snap_fuel_soc is not None
+                        and (sample.fuel_soc - snap_fuel_soc) >= 3.0
+                    )
+                    if stationary_refueled:
+                        settled_end_fuel_soc: Optional[float] = sample.fuel_soc
+                    elif snap_fuel_soc is not None:
+                        settled_end_fuel_soc = snap_fuel_soc
+                    elif stale_after_restart and prior_trip_end_fuel_soc is not None:
+                        settled_end_fuel_soc = prior_trip_end_fuel_soc
+                    else:
+                        settled_end_fuel_soc = sample.fuel_soc
+
                     self.db.complete_trip(
                         trip_id=trip_id,
                         end_time_ms=parked_end_ts,
                         end_mileage=sample.mileage_km,
-                        end_soc=sample.soc,
+                        end_soc=settled_end_soc,
                         distance_km=final_dist,
-                        end_fuel_soc=sample.fuel_soc,
+                        end_fuel_soc=settled_end_fuel_soc,
                     )
                     try:
                         self.db.auto_inherit_known_trip_locations(vin=vin)
                     except Exception:
                         pass
+                    # 若在 30 分钟通电驻车等待期内未续驶且产生了原地空调掉电，将这段高压驻车耗电无缝衔接到驻车监控基线（标记 powered_on_load 免受 4 小时静置门槛误丢弃）
+                    if (
+                        parked_since is not None
+                        and not charging_started_parked
+                        and sample.charge_state not in (1, 2, 4, 5, 6)
+                        and settled_end_soc is not None
+                        and sample.soc is not None
+                        and settled_end_soc > sample.soc
+                    ):
+                        self._parked_watch_by_vin[vin] = {
+                            "start_ts_ms": parked_since,
+                            "last_ts_ms": parked_since,
+                            "last_flushed_ms": parked_since,
+                            "start_soc": settled_end_soc,
+                            "last_soc": settled_end_soc,
+                            "odometer_km": sample.mileage_km,
+                            "sentry_on_ms": 0,
+                            "sentry_total_ms": 0,
+                            "last_sentry_state": sample.sentry_mode,
+                            "last_sentry_ts_ms": parked_since if sample.sentry_mode is not None else 0,
+                            "sentry_samples_total": 1 if sample.sentry_mode is not None else 0,
+                            "sentry_samples_on": 1 if sample.sentry_mode is True else 0,
+                            "min_temp_c": sample.min_battery_temp_c,
+                            "powered_on_load": True,
+                        }
                     self._gps_dist_by_trip_id.pop(trip_id, None)
-                    self._parked_since_by_vin.pop(vin, None)
-                    self._parked_end_ts_by_vin.pop(vin, None)
+                    self._clear_parked_cooldown_snapshot(vin)
                     action = "trip_completed"
+                    reason_code = (
+                        "FINISH_CHARGING"
+                        if charging_started_parked
+                        else (
+                            "FINISH_POWER_OFF"
+                            if powered_off_parked
+                            else ("FINISH_RESTART_STALE" if stale_after_restart else "FINISH_TIMEOUT_30M")
+                        )
+                    )
                     next_interval = (
-                        self.config.standby_interval_sec
-                        if sample.vehicle_state == 1
-                        else resolve_parked_interval_sec(sample.received_at_ms, self.config)
+                        self.config.charging_interval_sec
+                        if sample.charge_state == 1
+                        else (
+                            self.config.standby_interval_sec
+                            if sample.vehicle_state == 1
+                            else resolve_parked_interval_sec(sample.received_at_ms, self.config)
+                        )
                     )
                 else:
+                    if parked_since is None:
+                        self._parked_since_by_vin[vin] = sample.received_at_ms
+                        self._parked_end_ts_by_vin[vin] = sample.ts_ms
+                        self._parked_end_soc_by_vin[vin] = sample.soc
+                        self._parked_end_fuel_soc_by_vin[vin] = sample.fuel_soc
+                    snap_soc_cur = self._parked_end_soc_by_vin.get(vin)
+                    snap_fuel_cur = self._parked_end_fuel_soc_by_vin.get(vin)
+                    effective_cool_soc = snap_soc_cur if snap_soc_cur is not None else sample.soc
+                    effective_cool_fuel = (
+                        sample.fuel_soc
+                        if (
+                            sample.fuel_soc is not None
+                            and snap_fuel_cur is not None
+                            and (sample.fuel_soc - snap_fuel_cur) >= 3.0
+                        )
+                        else (snap_fuel_cur if snap_fuel_cur is not None else sample.fuel_soc)
+                    )
                     if not point_recorded:
                         cooldown_dist = self._compute_distance_km(active_trip, last_pt, sample, record_gps_step=False)
                         self.db.update_active_trip_telemetry(
                             trip_id=trip_id,
                             vin=vin,
                             end_mileage=sample.mileage_km,
-                            end_soc=sample.soc,
+                            end_soc=effective_cool_soc,
                             distance_km=cooldown_dist,
-                            end_fuel_soc=sample.fuel_soc,
+                            end_fuel_soc=effective_cool_fuel,
                         )
-                    if parked_since is None:
-                        self._parked_since_by_vin[vin] = sample.received_at_ms
-                        self._parked_end_ts_by_vin[vin] = sample.ts_ms
                     action = "park_cooldown"
+                    if point_recorded and is_final_park_stop_point:
+                        reason_code = "FINAL_PARK_STOP"
+                    elif valid and explicitly_parked and is_stopped_speed and dist_m >= self.config.min_move_meters:
+                        reason_code = "PARK_DRIFT_FILTERED"
+                        diag_note = f"drift={dist_m:.1f}m"
+                    else:
+                        reason_code = "COOLDOWN_WAIT"
                     next_interval = self.config.standby_interval_sec
             else:
-                self._parked_since_by_vin.pop(vin, None)
-                self._parked_end_ts_by_vin.pop(vin, None)
-                if self.is_boost_active(sample.received_at_ms):
+                self._clear_parked_cooldown_snapshot(vin)
+                doors_open = bool(sample.open_doors)
+                unlock_latch_active = self._pre_drive_until_ms_by_vin.get(vin, 0) > event_res_ts
+                ac_preheat_active = (
+                    sample.ac_on is True
+                    and sample.charge_state != 1
+                    and ac_since_ms > 0
+                    and 0 <= (event_res_ts - ac_since_ms) <= self.config.ac_pre_drive_max_ms
+                )
+                if just_unlocked or doors_open or ac_preheat_active or unlock_latch_active:
+                    action = "pre_drive_ready"
+                    next_interval = self.config.pre_drive_interval_sec
+                    if doors_open:
+                        reason_code = "PRE_DRIVE_DOOR_OPEN"
+                        diag_note = "doors=" + ",".join(sample.open_doors[:4])
+                    elif ac_preheat_active:
+                        reason_code = "PRE_DRIVE_AC_ON"
+                        if sample.ac_target_temp_c is not None:
+                            diag_note = f"ac_target={sample.ac_target_temp_c:.1f}C"
+                    else:
+                        reason_code = "PRE_DRIVE_UNLOCK"
+                elif self.is_boost_active(sample.received_at_ms):
                     action = "parked_boost"
+                    reason_code = "BOOST_ACTIVE"
                     next_interval = self.config.standby_interval_sec
                 elif sample.charge_state == 1:
                     action = "charging_active"
+                    reason_code = "CHARGING_90S"
                     next_interval = self.config.charging_interval_sec
                 elif sample.vehicle_state == 1:
                     action = "standby_ready"
+                    reason_code = "HV_STANDBY_30S"
                     next_interval = self.config.standby_interval_sec
                 else:
                     action = "parked_idle"
+                    is_night = is_night_quiet_window(sample.received_at_ms, self.config)
+                    reason_code = "NIGHT_QUIET_180S" if is_night else "DAY_IDLE_90S"
                     next_interval = resolve_parked_interval_sec(sample.received_at_ms, self.config)
 
-        event_res_ts = sample.received_at_ms if sample.received_at_ms > 0 else sample.ts_ms
         self._ensure_runtime_watches_resumed(vin, event_res_ts, sample.mileage_km, sample.charge_state)
         self._observe_charge_sample(sample, prev_sample, effective_driving)
         self._observe_parked_drain(sample, effective_driving, active_trip_present=(action in ("trip_started", "point_recorded", "driving_dedup", "driving_invalid_coord", "park_cooldown")))
@@ -792,6 +1115,9 @@ class TripSegmentProcessor:
         self._last_sample_by_vin[vin] = sample
         return {
             "action": action,
+            "reason_code": reason_code,
+            "dist_prev_m": round(diag_dist_m, 1) if diag_dist_m is not None else None,
+            "diag_note": diag_note,
             "trip_id": trip_id,
             "point_recorded": point_recorded,
             "is_driving": effective_driving,
@@ -1085,6 +1411,11 @@ class TripSegmentProcessor:
             and prev_sample.soc is not None
             and abs(eff_mileage - prev_sample.mileage_km) <= 0.4
             and (sample.soc - prev_sample.soc) >= 3.0
+            and not (
+                prev_sample.fuel_soc is not None
+                and sample.fuel_soc is not None
+                and (prev_sample.fuel_soc - sample.fuel_soc) >= 0.5
+            )
         ):
             soc_gain = sample.soc - prev_sample.soc
             est_kwh = _estimate_kwh(soc_gain, False)
@@ -1169,7 +1500,8 @@ class TripSegmentProcessor:
         def _flush_watch(w: Dict[str, Any], end_ts: int, end_soc_val: float) -> None:
             dur_ms = end_ts - int(w["start_ts_ms"])
             soc_drop = round(float(w["start_soc"]) - end_soc_val, 2)
-            if dur_ms < 4 * 3_600_000 or soc_drop < 0.8:
+            min_dur_ms = 15 * 60_000 if bool(w.get("powered_on_load")) else 4 * 3_600_000
+            if dur_ms < min_dur_ms or soc_drop < 0.8:
                 return
             custom_cap = self.db.get_cached_battery_capacity_kwh(vin)
             cap = (
@@ -1197,6 +1529,7 @@ class TripSegmentProcessor:
                 sentry_active_ratio=sentry_ratio,
                 min_battery_temp_c=w.get("min_temp_c"),
                 odometer_km=w.get("odometer_km"),
+                allow_short_powered_on=bool(w.get("powered_on_load")),
             )
 
         if effective_driving or active_trip_present:
@@ -1222,7 +1555,7 @@ class TripSegmentProcessor:
             return
 
         # 驻车态但开始插枪充电 / 预约等待 -> 先结算插枪前的静置掉电（避免整晚开哨兵后次日直接插枪导致掉电账单丢失），再清理基线
-        if sample.charge_state in (1, 2, 4, 6):
+        if sample.charge_state in (1, 2, 4, 5, 6):
             if watch is not None:
                 _accumulate_sentry(watch, max(int(watch["last_ts_ms"]), event_ts), None)
                 _flush_watch(watch, int(watch["last_ts_ms"]), float(watch["last_soc"]))
@@ -1414,6 +1747,23 @@ def _extract_short_amap_poi(regeo: Dict[str, Any]) -> str:
     return fmt[:48]
 
 
+_DIAG_PHONE_RE = re.compile(r"\b1[3-9]\d{9}\b")
+_DIAG_SECRET_KV_RE = re.compile(r"(?i)(token|secret|password|authorization|sign)\s*[:=]\s*[^\s,;\"']+")
+
+
+def _sanitize_diag_note(raw_note: Any, vin: Optional[str] = None) -> str:
+    txt = str(raw_note or "").strip()
+    if not txt:
+        return ""
+    v = (vin or "").strip()
+    if v and v != "SYSTEM" and len(v) >= 8 and v in txt:
+        masked = f"{v[:3]}***{v[-4:]}"
+        txt = txt.replace(v, masked)
+    txt = _DIAG_PHONE_RE.sub("1**********", txt)
+    txt = _DIAG_SECRET_KV_RE.sub(r"\1=<redacted>", txt)
+    return txt[:180]
+
+
 class BackgroundTrackPoller:
     """后台守护轮询线程，负责按智能间隔采集零跑位置并写入 Neon 云库。"""
 
@@ -1444,6 +1794,129 @@ class BackgroundTrackPoller:
         self._geo_lock = threading.Lock()
         self._geo_cache: List[Tuple[float, float, str]] = []
         self._amap_backfill_attempted: set[Tuple[int, str]] = set()
+        self._diag_lock = threading.Lock()
+        self._diag_ring: deque[Dict[str, Any]] = deque(maxlen=1500)
+        self._diag_idle_context: deque[Dict[str, Any]] = deque(maxlen=6)
+        self._prev_diag_poll_ts_ms: int = 0
+
+    def _record_diag_event(self, entry: Dict[str, Any], persist_to_db: bool) -> None:
+        """零坐标采集诊断日志收集：普通锁车静置仅写内存环形缓冲（0 数据库连接），一旦进入行车/预备/报错/启停则连同前序最近 6 条静置上下文一并落盘。"""
+        poll_ts = int(entry.get("poll_ts_ms") or 0)
+        if poll_ts <= 0:
+            return
+        if entry.get("note"):
+            entry = {**entry, "note": _sanitize_diag_note(entry.get("note"), str(entry.get("vin") or ""))}
+        to_persist: List[Dict[str, Any]] = []
+        with self._diag_lock:
+            gap_sec: Optional[float] = None
+            if self._prev_diag_poll_ts_ms > 0 and poll_ts >= self._prev_diag_poll_ts_ms:
+                gap_sec = round((poll_ts - self._prev_diag_poll_ts_ms) / 1000.0, 1)
+            if entry.get("gap_prev_sec") is None and gap_sec is not None:
+                entry = {**entry, "gap_prev_sec": gap_sec}
+            if entry.get("action") not in ("boost_wake", "poller_boot", "ota_event"):
+                self._prev_diag_poll_ts_ms = poll_ts
+            self._diag_ring.append(entry)
+            if persist_to_db:
+                while self._diag_idle_context:
+                    to_persist.append(self._diag_idle_context.popleft())
+                to_persist.append(entry)
+            else:
+                self._diag_idle_context.append(entry)
+
+        if to_persist:
+            try:
+                self.db.append_diag_logs(to_persist)
+            except Exception:
+                pass
+
+    def record_system_diag_event(self, reason_code: str, note: str = "") -> None:
+        self._record_diag_event(
+            {
+                "vin": "SYSTEM",
+                "poll_ts_ms": now_ms(),
+                "sts_ts_ms": None,
+                "trip_id": None,
+                "action": "ota_event",
+                "reason_code": reason_code,
+                "has_gps": 0,
+                "next_wait_sec": 0,
+                "note": (note or "")[:160],
+            },
+            persist_to_db=True,
+        )
+
+    def is_busy_for_ota_restart(self) -> bool:
+        """零数据库查询判定当前是否处于正在采样、正在行车、临战快采或离车供电缓冲中。"""
+        if self._op_lock.locked():
+            return True
+        last_act = str((self.last_result or {}).get("action") or "")
+        return last_act in {
+            "trip_started",
+            "point_recorded",
+            "driving_dedup",
+            "driving_invalid_coord",
+            "park_cooldown",
+            "pre_drive_ready",
+        }
+
+    def query_merged_diag_logs(
+        self,
+        vin: Optional[str] = None,
+        start_ms: Optional[int] = None,
+        end_ms: Optional[int] = None,
+        limit: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        """合并持久化诊断表与内存实时环形缓冲（补全未落盘的静置巡检点），按时间正序输出。"""
+        clean_vin = (vin or "").strip()
+        safe_limit = max(1, min(int(limit), 2000))
+        db_rows: List[Dict[str, Any]] = []
+        try:
+            db_rows = self.db.query_diag_logs(
+                vin=clean_vin or None,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                limit=safe_limit,
+            )
+        except Exception:
+            db_rows = []
+
+        with self._diag_lock:
+            mem_rows = list(self._diag_ring)
+
+        seen_keys: set[Tuple[int, str, str, str]] = set()
+        merged: List[Dict[str, Any]] = []
+
+        def _accept(row: Dict[str, Any]) -> None:
+            r_vin = str(row.get("vin") or "SYSTEM")
+            if clean_vin and r_vin not in (clean_vin, "SYSTEM"):
+                return
+            p_ts = int(row.get("poll_ts_ms") or 0)
+            if p_ts <= 0:
+                return
+            if start_ms is not None and int(start_ms) > 0 and p_ts < int(start_ms):
+                return
+            if end_ms is not None and int(end_ms) > 0 and p_ts > int(end_ms):
+                return
+            key = (
+                p_ts,
+                r_vin,
+                str(row.get("action") or ""),
+                str(row.get("reason_code") or ""),
+            )
+            if key in seen_keys:
+                return
+            seen_keys.add(key)
+            merged.append(dict(row))
+
+        for r in db_rows:
+            _accept(r)
+        for r in mem_rows:
+            _accept(r)
+
+        merged.sort(key=lambda x: int(x.get("poll_ts_ms") or 0))
+        if len(merged) > safe_limit:
+            merged = merged[-safe_limit:]
+        return merged
 
     @property
     def operation_lock(self) -> threading.Lock:
@@ -1490,6 +1963,21 @@ class BackgroundTrackPoller:
         if cur_ms - self.last_poll_ms >= 25_000:
             self.wake()
             woke = True
+        if woke:
+            self._record_diag_event(
+                {
+                    "vin": "SYSTEM",
+                    "poll_ts_ms": cur_ms,
+                    "sts_ts_ms": None,
+                    "trip_id": None,
+                    "action": "boost_wake",
+                    "reason_code": "BOOST_WAKE",
+                    "has_gps": 0,
+                    "next_wait_sec": self.config.standby_interval_sec,
+                    "note": f"reason={self._last_boost_reason}",
+                },
+                persist_to_db=False,
+            )
         return {
             "ok": True,
             "paused": False,
@@ -1537,25 +2025,83 @@ class BackgroundTrackPoller:
                     "base_interval_sec": base_interval,
                     "next_interval_sec": scheduled_interval,
                 }
-                self.last_poll_ms = now_ms()
+                now_poll = now_ms()
+                diag_poll_ts = sample.received_at_ms if sample.received_at_ms > 0 else now_poll
+                self.last_poll_ms = now_poll
                 self.last_result = result
                 self.last_error = ""
                 self.consecutive_errors = 0
                 self.next_interval_sec = scheduled_interval
+                self._record_diag_event(
+                    {
+                        "vin": sample.vin,
+                        "poll_ts_ms": diag_poll_ts,
+                        "sts_ts_ms": sample.ts_ms,
+                        "trip_id": result.get("trip_id"),
+                        "action": action_name,
+                        "reason_code": str(result.get("reason_code") or "NONE"),
+                        "gear": sample.gear,
+                        "speed_kmh": sample.speed_kmh,
+                        "vehicle_state": sample.vehicle_state,
+                        "locked": (1 if sample.locked else 0) if sample.locked is not None else None,
+                        "ac_on": (1 if sample.ac_on else 0) if sample.ac_on is not None else None,
+                        "charge_state": sample.charge_state,
+                        "mileage_km": sample.mileage_km,
+                        "soc": sample.soc,
+                        "fuel_soc": sample.fuel_soc,
+                        "has_gps": 1 if (sample.lat is not None and sample.lon is not None) else 0,
+                        "dist_prev_m": result.get("dist_prev_m"),
+                        "next_wait_sec": scheduled_interval,
+                        "note": str(result.get("diag_note") or ""),
+                    },
+                    persist_to_db=(action_name != "parked_idle"),
+                )
                 return {"ok": True, **result}
             except LeapApiError as exc:
-                self.last_poll_ms = now_ms()
+                err_ts = now_ms()
+                self.last_poll_ms = err_ts
                 self.consecutive_errors += 1
                 self.last_error = str(exc)
                 backoff = min(300, 30 * (2 ** min(self.consecutive_errors - 1, 3)))
                 self.next_interval_sec = backoff
+                cur_act = self.db.get_active_trip(session.selected_vin)
+                self._record_diag_event(
+                    {
+                        "vin": session.selected_vin,
+                        "poll_ts_ms": err_ts,
+                        "sts_ts_ms": None,
+                        "trip_id": cur_act.get("id") if cur_act else None,
+                        "action": "api_error",
+                        "reason_code": "API_ERROR",
+                        "has_gps": 0,
+                        "next_wait_sec": backoff,
+                        "note": f"err={self.last_error[:120]}",
+                    },
+                    persist_to_db=True,
+                )
                 return {"ok": False, "error": self.last_error, "next_interval_sec": backoff}
             except Exception as exc:
-                self.last_poll_ms = now_ms()
+                err_ts = now_ms()
+                self.last_poll_ms = err_ts
                 self.consecutive_errors += 1
                 self.last_error = f"采样异常: {type(exc).__name__}"
                 backoff = min(300, 30 * (2 ** min(self.consecutive_errors - 1, 3)))
                 self.next_interval_sec = backoff
+                cur_act = self.db.get_active_trip(session.selected_vin)
+                self._record_diag_event(
+                    {
+                        "vin": session.selected_vin,
+                        "poll_ts_ms": err_ts,
+                        "sts_ts_ms": None,
+                        "trip_id": cur_act.get("id") if cur_act else None,
+                        "action": "api_error",
+                        "reason_code": "API_ERROR",
+                        "has_gps": 0,
+                        "next_wait_sec": backoff,
+                        "note": self.last_error[:120],
+                    },
+                    persist_to_db=True,
+                )
                 return {"ok": False, "error": self.last_error, "next_interval_sec": backoff}
 
     def _loop(self) -> None:
@@ -1584,6 +2130,20 @@ class BackgroundTrackPoller:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop_event.clear()
+        self._record_diag_event(
+            {
+                "vin": "SYSTEM",
+                "poll_ts_ms": now_ms(),
+                "sts_ts_ms": None,
+                "trip_id": None,
+                "action": "poller_boot",
+                "reason_code": "CONTAINER_BOOT",
+                "has_gps": 0,
+                "next_wait_sec": 0,
+                "note": f"night={self.config.night_start_minute}..{self.config.night_end_minute}m@{self.config.night_parked_interval_sec}s,pre={self.config.pre_drive_interval_sec}s",
+            },
+            persist_to_db=True,
+        )
         self._thread = threading.Thread(target=self._loop, name="leap-track-poller", daemon=True)
         self._thread.start()
 
@@ -1608,6 +2168,10 @@ class BackgroundTrackPoller:
         with self._geo_lock:
             self._geo_cache.clear()
             self._amap_backfill_attempted.clear()
+        with self._diag_lock:
+            self._diag_ring.clear()
+            self._diag_idle_context.clear()
+            self._prev_diag_poll_ts_ms = 0
         self.last_result = {}
 
     def _query_amap_short_poi(self, amap_key: str, lat: float, lon: float) -> Optional[str]:
@@ -1811,9 +2375,11 @@ class BackgroundTrackPoller:
             "last_result": self.last_result,
             "config": {
                 "driving_interval_sec": self.config.driving_interval_sec,
+                "pre_drive_interval_sec": self.config.pre_drive_interval_sec,
                 "standby_interval_sec": self.config.standby_interval_sec,
                 "parked_interval_sec": self.config.parked_interval_sec,
                 "night_parked_interval_sec": self.config.night_parked_interval_sec,
+                "night_window_shanghai": f"{self.config.night_start_minute // 60:02d}:{self.config.night_start_minute % 60:02d}-{self.config.night_end_minute // 60:02d}:{self.config.night_end_minute % 60:02d}",
                 "parked_jitter_ratio": self.config.parked_jitter_ratio,
                 "boost_duration_sec": self.config.boost_duration_sec,
                 "park_finish_sec": self.config.park_finish_sec,

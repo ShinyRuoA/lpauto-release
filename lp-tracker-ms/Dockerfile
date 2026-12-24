@@ -17,4 +17,4 @@ COPY . /home/user/app
 
 EXPOSE 7860
 
-ENTRYPOINT ["python", "-u", "app.py"]
+ENTRYPOINT ["python", "-u", "bootstrap.py", "--entry", "app.py"]

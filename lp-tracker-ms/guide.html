@@ -260,7 +260,7 @@
         <span class="step-title">下载 lp-tracker-ms 部署包 & 魔搭实名</span>
       </div>
       <div class="step-p">
-        1. 电脑浏览器打开下方官方发布仓，点击右上角绿色按钮 <b>&lt;&gt; Code → Download ZIP</b> 下载解压，打开里面的 <b>lp-tracker-ms</b> 文件夹（<code>ms</code> 即魔搭 <code>ModelScope</code> 的简称，确认含以下 12 个部署文件）：
+        1. 电脑浏览器打开下方官方发布仓，点击右上角绿色按钮 <b>&lt;&gt; Code → Download ZIP</b> 下载解压，打开里面的 <b>lp-tracker-ms</b> 文件夹（<code>ms</code> 即魔搭 <code>ModelScope</code> 的简称，确认含以下 14 个部署文件；自 v6.3.3 起部署后支持每 30 分钟自动巡检 GitHub 无感热更新）：
       </div>
       <div class="copy-line">
         <code>https://github.com/stephenwang1011/lpauto-release</code>
@@ -268,7 +268,7 @@
       </div>
       <div class="file-chips">
         <span class="f-chip">Dockerfile</span><span class="f-chip">ms_deploy.json</span><span class="f-chip">README.md</span>
-        <span class="f-chip">requirements.txt</span><span class="f-chip">tracker-version.json</span><span class="f-chip">app.py</span><span class="f-chip">web_ui.py</span><span class="f-chip">guide.html</span>
+        <span class="f-chip">requirements.txt</span><span class="f-chip">tracker-version.json</span><span class="f-chip">bootstrap.py</span><span class="f-chip">ota_updater.py</span><span class="f-chip">app.py</span><span class="f-chip">web_ui.py</span><span class="f-chip">guide.html</span>
         <span class="f-chip">db.py</span><span class="f-chip">leap_client.py</span><span class="f-chip">poller.py</span><span class="f-chip">service.py</span>
       </div>
       <div class="step-p">
@@ -285,7 +285,7 @@
         <span class="step-title">一键上传文件夹 & 配置唯一密码 API_SECRET</span>
       </div>
       <div class="step-p">
-        1. 电脑打开魔搭<b>「快速创建并部署」</b>直达页，填写英文名称（如 <code>lp-tracker</code>），上传解压出的 <b>lp-tracker-ms</b> 文件夹（平台会自动识别 <code>ms_deploy.json</code> 配好 Docker 模式与 <code>7860</code> 端口；若走常规「空间文件 → 上传文件」，请点进文件夹把里面 12 个文件传到根目录，<b>确保创空间根目录直接看到 Dockerfile 与 app.py，不要多套一层子目录</b>）：
+        1. 电脑打开魔搭<b>「快速创建并部署」</b>直达页，填写英文名称（如 <code>lp-tracker</code>），上传解压出的 <b>lp-tracker-ms</b> 文件夹（平台会自动识别 <code>ms_deploy.json</code> 配好 Docker 模式与 <code>7860</code> 端口；若走常规「空间文件 → 上传文件」，请点进文件夹把里面 14 个文件传到根目录，<b>确保创空间根目录直接看到 Dockerfile 与 app.py，不要多套一层子目录</b>）：
       </div>
       <div class="copy-line">
         <code>https://www.modelscope.cn/studios/create?template=quick</code>
@@ -404,7 +404,7 @@
 3. 期望创空间英文名称：lp-tracker
 
 请严格按以下经实测验证的魔搭官方 OpenAPI v1 流程自动执行（全程仅在系统临时目录中操作，严禁将我的令牌写入项目文件或日志，执行完毕后彻底删除本地临时克隆目录与环境变量）：
-1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, tracker-version.json, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
+1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, tracker-version.json, bootstrap.py, ota_updater.py, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
 2) 调用 GET https://modelscope.cn/openapi/v1/users/me（Authorization: Bearer &lt;令牌&gt;，取 data.username）获取我的魔搭用户名（owner）；再调用 GET https://modelscope.cn/openapi/v1/studios/hardware?sdk_type=docker（Authorization: Bearer &lt;令牌&gt;）获取当前账号可用的免费 CPU 规格名称（取 resource_type=="free" 的 name，如 platform/2v-cpu-8g-mem 或 platform/2v-cpu-16g-mem，严禁选用任何 paid/ 付费机型）；
 3) 先调用 GET https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker 检查空间是否已存在：若不存在则调用 POST https://modelscope.cn/openapi/v1/studios 创建创空间（owner=我的用户名，repo_name="lp-tracker"，display_name="LP Tracker"，sdk_type="docker"，visibility="protected" 体验公开代码仓库不可见，hardware=第2步查到的免费 CPU 规格）；若已存在同名空间则直接复用，并调用 PATCH https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker/settings（JSON: {"sdk_type": "docker", "visibility": "protected", "hardware": "&lt;第2步查到的免费CPU规格&gt;"}）确保框架纠偏为 docker；
 4) 在临时目录克隆 https://oauth2:&lt;令牌&gt;@www.modelscope.cn/studios/&lt;owner&gt;/lp-tracker.git，将 lp-tracker-ms 的全部部署文件直接覆盖至仓库根目录（确保 Dockerfile 与 app.py 位于根目录），commit 并 git push 到 master 分支；
@@ -424,7 +424,7 @@
   <section id="paneFaq" class="tab-pane">
     <div class="faq-item open">
       <button class="faq-q" type="button"><span>🔄 收到 App「采集服务有新版本」提示时，如何 30 秒无损升级？</span><span>⌄</span></button>
-      <div class="faq-a"><b>升级代码绝不会丢失已存的历史行程、充电账单或登录凭据</b>（数据保存在独立的 <code>/mnt/workspace/leapauto-tracker.db</code> 持久盘中）。任选以下一种方式即可秒升：<br/>• <b>方式一（网页同名覆盖）</b>：打开公开仓 <code>https://github.com/stephenwang1011/lpauto-release</code> 下载最新 ZIP，解压点进 <code>lp-tracker-ms</code> 文件夹，将里面的全部文件在魔搭创空间「空间文件 → 添加文件 → 上传文件」同名覆盖上传至根目录（若进入部署设置确认框架为 <b>Docker</b> 后确认部署，或在设置页点一次 <b>「重启创空间」</b> 即可）；<br/>• <b>方式二（AI 一键代升级）</b>：切换到上方 <b>「🤖 AI 自动代配」</b> 标签复制提示词发给电脑上的 AI 助手（提示词会自动复用你现有的 <code>lp-tracker</code> 空间覆盖推送最新代码并触发重部署）。升级完成后回 App 点「重新检测」即可消除提醒。</div>
+      <div class="faq-a"><b>升级代码绝不会丢失已存的历史行程、充电账单或登录凭据</b>（数据保存在独立的 <code>/mnt/workspace/leapauto-tracker.db</code> 持久盘中）。<br/>• <b>v6.3.3 及以上版本（全自动免打扰热更新）</b>：已内置每 <b>30 分钟</b>自动巡检 GitHub 官方发布仓（SHA-256 强校验 + 驻车空闲 0.5s 无感热更 + 异常自动回滚），您也可以在 Web 工作台顶部点击 <b>「运维管理 → 立即检查并更新」</b> 1 秒即刻升级！<br/>• <b>早期旧版本首次升至 v6.3.3</b>：打开公开仓 <code>https://github.com/stephenwang1011/lpauto-release</code> 下载最新 ZIP，将 <code>lp-tracker-ms</code> 内全部文件在魔搭「空间文件 → 上传文件」同名覆盖至根目录并重启创空间（或用上方 <b>「🤖 AI 自动代配」</b> 一键代升），升至 v6.3.3 后未来版本即可全自动跟进！</div>
     </div>
     <div class="faq-item">
       <button class="faq-q" type="button"><span>1. UptimeRobot 刚建好就变红灯 Down，提示 Keyword exists？</span><span>⌄</span></button>

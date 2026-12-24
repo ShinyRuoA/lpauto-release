@@ -28,9 +28,11 @@ from pydantic import BaseModel
 
 from db import TrackerDatabase, normalize_database_url
 from leap_client import LeapApiError
+from ota_updater import EXIT_CODE_OTA_RESTART, OtaUpdateManager
 from poller import BackgroundTrackPoller, PollerConfig
 from service import (
     TRACKER_SERVICE_VERSION,
+    TRACKER_SERVICE_VERSION_CODE,
     WEB_AUTH_COOKIE_MAX_AGE_SEC,
     WEB_AUTH_COOKIE_NAME,
     TrackerService,
@@ -120,6 +122,14 @@ class VehicleProfileSyncRequest(BaseModel):
 
 class WebAuthLoginRequest(BaseModel):
     remember: bool = True
+
+
+class OtaConfigRequest(BaseModel):
+    enabled: bool
+
+
+class OtaCheckRequest(BaseModel):
+    force_restart: bool = False
 
 
 def _is_https_request(request: Request) -> bool:
@@ -378,6 +388,40 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
     def api_update_trip_ec(req: TripEcUpdateRequest) -> Dict[str, Any]:
         return service.update_trip_energy_breakdowns(vin=req.vin, items=req.items)
 
+    @app.get("/api/diag/logs", dependencies=[Depends(require_secret)])
+    def api_query_diag_logs(
+        trip_id: Optional[int] = Query(default=None, ge=1),
+        vin: Optional[str] = Query(default=None),
+        start_ms: Optional[int] = Query(default=None, ge=1),
+        end_ms: Optional[int] = Query(default=None, ge=1),
+        hours: float = Query(default=6.0, ge=0.25, le=72.0),
+        abnormal_only: bool = Query(default=False),
+        limit: int = Query(default=800, ge=1, le=2000),
+    ) -> Dict[str, Any]:
+        return service.query_diag_logs(
+            trip_id=trip_id,
+            vin=vin,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            hours=hours,
+            abnormal_only=abnormal_only,
+            limit=limit,
+        )
+
+    @app.get("/api/ota/status", dependencies=[Depends(require_secret)])
+    def api_get_ota_status() -> Dict[str, Any]:
+        return {"ok": True, "ota": service.get_ota_status()}
+
+    @app.post("/api/ota/check", dependencies=[Depends(require_secret)])
+    def api_trigger_ota_check(req: Optional[OtaCheckRequest] = None) -> Dict[str, Any]:
+        force = bool(req.force_restart) if req is not None else False
+        return service.trigger_ota_check(force_restart=force)
+
+    @app.post("/api/ota/config", dependencies=[Depends(require_secret)])
+    def api_update_ota_config(req: OtaConfigRequest) -> Dict[str, Any]:
+        return service.update_ota_config(enabled=req.enabled)
+
+    app.state.tracker_service = service
     return app
 
 
@@ -399,10 +443,21 @@ def create_runtime() -> Tuple[FastAPI, BackgroundTrackPoller]:
     db = TrackerDatabase(database_url=database_url, api_secret=api_secret)
     db.init_schema()
     poller = BackgroundTrackPoller(db=db, config=PollerConfig.from_env())
-    service = TrackerService(db=db, poller=poller, api_secret=api_secret)
+    ota_manager = OtaUpdateManager(
+        current_version=TRACKER_SERVICE_VERSION,
+        current_version_code=TRACKER_SERVICE_VERSION_CODE,
+        is_busy_fn=poller.is_busy_for_ota_restart,
+        on_diag_event=poller.record_system_diag_event,
+    )
+    service = TrackerService(db=db, poller=poller, api_secret=api_secret, ota_manager=ota_manager)
 
     fastapi_app = build_fastapi_app(service)
-    logger.info("LeapAuto ModelScope tracker runtime ready (Web Cockpit UI enabled).")
+    logger.info(
+        "LeapAuto ModelScope tracker v%s runtime ready (OTA source=%s, auto_ota=%s).",
+        TRACKER_SERVICE_VERSION,
+        ota_manager.active_source,
+        ota_manager.status_snapshot().get("enabled"),
+    )
     return fastapi_app, poller
 
 
@@ -410,25 +465,41 @@ def main() -> None:
     import uvicorn
 
     app, poller = create_runtime()
+    service: TrackerService = app.state.tracker_service
     poller.start()
-
-    def _handle_shutdown(_signum, _frame):
-        poller.stop()
-        poller.db.close()
-        sys.exit(0)
-
-    signal.signal(signal.SIGTERM, _handle_shutdown)
-    signal.signal(signal.SIGINT, _handle_shutdown)
+    if service.ota_manager is not None:
+        service.ota_manager.start()
 
     port = int(os.getenv("PORT") or os.getenv("GRADIO_SERVER_PORT") or "7860")
-    logger.info("Starting uvicorn on 0.0.0.0:%s", port)
-    uvicorn.run(
+    uv_config = uvicorn.Config(
         app,
         host="0.0.0.0",
         port=port,
         proxy_headers=True,
         forwarded_allow_ips="*",
     )
+    uv_server = uvicorn.Server(uv_config)
+    ota_restart_flag = {"requested": False}
+
+    def _request_ota_hot_restart() -> None:
+        ota_restart_flag["requested"] = True
+        uv_server.should_exit = True
+
+    if service.ota_manager is not None:
+        service.ota_manager.set_restart_callback(_request_ota_hot_restart)
+
+    logger.info("Starting uvicorn on 0.0.0.0:%s", port)
+    try:
+        uv_server.run()
+    finally:
+        if service.ota_manager is not None:
+            service.ota_manager.stop()
+        poller.stop()
+        poller.db.close()
+
+    if ota_restart_flag["requested"]:
+        logger.info("Exiting cleanly (code=%d) for supervisor OTA hot-reload...", EXIT_CODE_OTA_RESTART)
+        sys.exit(EXIT_CODE_OTA_RESTART)
 
 
 if __name__ == "__main__":

@@ -311,6 +311,32 @@ POSTGRES_DDL = [
         PRIMARY KEY (vin, start_time_ms)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS poller_diag_logs (
+        id BIGSERIAL PRIMARY KEY,
+        vin TEXT NOT NULL,
+        poll_ts_ms BIGINT NOT NULL,
+        sts_ts_ms BIGINT,
+        gap_prev_sec DOUBLE PRECISION,
+        trip_id BIGINT,
+        action TEXT NOT NULL,
+        reason_code TEXT NOT NULL,
+        gear TEXT,
+        speed_kmh DOUBLE PRECISION,
+        vehicle_state INTEGER,
+        locked INTEGER,
+        ac_on INTEGER,
+        charge_state INTEGER,
+        mileage_km DOUBLE PRECISION,
+        soc DOUBLE PRECISION,
+        fuel_soc DOUBLE PRECISION,
+        has_gps INTEGER NOT NULL DEFAULT 0,
+        dist_prev_m DOUBLE PRECISION,
+        next_wait_sec INTEGER,
+        note TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_poller_diag_vin_ts ON poller_diag_logs (vin, poll_ts_ms DESC)",
 ]
 
 SQLITE_DDL = [
@@ -474,6 +500,32 @@ SQLITE_DDL = [
         PRIMARY KEY (vin, start_time_ms)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS poller_diag_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vin TEXT NOT NULL,
+        poll_ts_ms INTEGER NOT NULL,
+        sts_ts_ms INTEGER,
+        gap_prev_sec REAL,
+        trip_id INTEGER,
+        action TEXT NOT NULL,
+        reason_code TEXT NOT NULL,
+        gear TEXT,
+        speed_kmh REAL,
+        vehicle_state INTEGER,
+        locked INTEGER,
+        ac_on INTEGER,
+        charge_state INTEGER,
+        mileage_km REAL,
+        soc REAL,
+        fuel_soc REAL,
+        has_gps INTEGER NOT NULL DEFAULT 0,
+        dist_prev_m REAL,
+        next_wait_sec INTEGER,
+        note TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_poller_diag_vin_ts ON poller_diag_logs (vin, poll_ts_ms DESC)",
 ]
 
 
@@ -505,6 +557,7 @@ class TrackerDatabase:
         self._last_point_by_trip_id: Dict[int, Optional[Dict[str, Any]]] = {}
         self._profile_cap_by_vin: Dict[str, Optional[float]] = {}
         self._has_pending_ec_by_vin: Dict[str, bool] = {}
+        self._diag_insert_counter: int = 0
         self._sqlite_file_path: Optional[str] = None
 
         if self.is_sqlite:
@@ -1599,7 +1652,7 @@ class TrackerDatabase:
                     """
                     UPDATE trips SET
                         status = 'completed',
-                        end_time_ms = CASE WHEN %s > end_time_ms THEN %s ELSE end_time_ms END,
+                        end_time_ms = CASE WHEN %s > 0 AND %s >= start_time_ms THEN %s ELSE end_time_ms END,
                         end_mileage = COALESCE(%s, end_mileage),
                         end_soc = COALESCE(%s, end_soc),
                         end_fuel_soc = COALESCE(%s, end_fuel_soc),
@@ -1611,6 +1664,7 @@ class TrackerDatabase:
                     """
                 ),
                 (
+                    end_time_ms,
                     end_time_ms,
                     end_time_ms,
                     end_mileage,
@@ -3453,6 +3507,7 @@ class TrackerDatabase:
         min_battery_temp_c: Optional[float] = None,
         odometer_km: Optional[float] = None,
         max_logs: int = 200,
+        allow_short_powered_on: bool = False,
     ) -> Optional[int]:
         """落盘单次有效驻车待机掉电记录（零经纬度坐标，按 start_time_ms 幂等防重）。"""
         clean_vin = (vin or "").strip()
@@ -3460,7 +3515,8 @@ class TrackerDatabase:
             return None
         dur_h = round((end_time_ms - start_time_ms) / 3_600_000.0, 2)
         soc_drop = round(float(start_soc) - float(end_soc), 1)
-        if dur_h < 1.0 or soc_drop < 0.5 or energy_kwh <= 0.0:
+        min_dur_h = 0.25 if allow_short_powered_on else 1.0
+        if dur_h < min_dur_h or soc_drop < 0.5 or energy_kwh <= 0.0:
             return None
         ratio = round(max(0.0, min(1.0, float(sentry_active_ratio))), 2)
         ts_now = now_ms()
@@ -3969,6 +4025,153 @@ class TrackerDatabase:
                     """
                 ),
                 (clean_vin, safe_limit),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+            cur.close()
+            return rows
+
+        return self._run_with_retry(_exec)
+
+    def get_trip_by_id(self, trip_id: int) -> Optional[Dict[str, Any]]:
+        tid = int(trip_id or 0)
+        if tid <= 0:
+            return None
+
+        def _exec(conn: Any) -> Optional[Dict[str, Any]]:
+            cur = conn.cursor()
+            cur.execute(self._sql("SELECT * FROM trips WHERE id = %s LIMIT 1"), (tid,))
+            row = cur.fetchone()
+            cur.close()
+            return dict(row) if row is not None else None
+
+        return self._run_with_retry(_exec)
+
+    def append_diag_logs(
+        self,
+        entries: List[Dict[str, Any]],
+        max_rows: int = 3000,
+        retention_ms: int = 72 * 3_600_000,
+    ) -> int:
+        """批量落盘非静置采集诊断事件（零经纬度坐标，每满 40 批自动滚动裁剪保留最近 72 小时 / 3000 条）。"""
+        if not entries:
+            return 0
+        valid_rows: List[Tuple[Any, ...]] = []
+        latest_ts = 0
+        for e in entries:
+            vin = str(e.get("vin") or "SYSTEM").strip() or "SYSTEM"
+            poll_ts = int(e.get("poll_ts_ms") or 0)
+            if poll_ts <= 0:
+                continue
+            latest_ts = max(latest_ts, poll_ts)
+            valid_rows.append(
+                (
+                    vin,
+                    poll_ts,
+                    int(e["sts_ts_ms"]) if e.get("sts_ts_ms") is not None else None,
+                    round(float(e["gap_prev_sec"]), 1) if e.get("gap_prev_sec") is not None else None,
+                    int(e["trip_id"]) if e.get("trip_id") is not None else None,
+                    str(e.get("action") or "unknown")[:40],
+                    str(e.get("reason_code") or "NONE")[:48],
+                    str(e.get("gear") or "")[:12] if e.get("gear") is not None else None,
+                    round(float(e["speed_kmh"]), 1) if e.get("speed_kmh") is not None else None,
+                    int(e["vehicle_state"]) if e.get("vehicle_state") is not None else None,
+                    int(e["locked"]) if e.get("locked") is not None else None,
+                    int(e["ac_on"]) if e.get("ac_on") is not None else None,
+                    int(e["charge_state"]) if e.get("charge_state") is not None else None,
+                    round(float(e["mileage_km"]), 1) if e.get("mileage_km") is not None else None,
+                    round(float(e["soc"]), 1) if e.get("soc") is not None else None,
+                    round(float(e["fuel_soc"]), 1) if e.get("fuel_soc") is not None else None,
+                    1 if bool(e.get("has_gps")) else 0,
+                    round(float(e["dist_prev_m"]), 1) if e.get("dist_prev_m") is not None else None,
+                    int(e["next_wait_sec"]) if e.get("next_wait_sec") is not None else None,
+                    str(e.get("note") or "")[:180] if e.get("note") else None,
+                )
+            )
+        if not valid_rows:
+            return 0
+
+        self._diag_insert_counter += 1
+        should_prune = (self._diag_insert_counter % 40 == 1)
+
+        def _exec(conn: Any) -> int:
+            cur = conn.cursor()
+            insert_sql = self._sql(
+                """
+                INSERT INTO poller_diag_logs (
+                    vin, poll_ts_ms, sts_ts_ms, gap_prev_sec, trip_id,
+                    action, reason_code, gear, speed_kmh, vehicle_state,
+                    locked, ac_on, charge_state, mileage_km, soc, fuel_soc,
+                    has_gps, dist_prev_m, next_wait_sec, note
+                ) VALUES (
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s
+                )
+                """
+            )
+            for row_tuple in valid_rows:
+                cur.execute(insert_sql, row_tuple)
+            if should_prune and latest_ts > 0:
+                cutoff = latest_ts - max(3_600_000, int(retention_ms))
+                cur.execute(self._sql("DELETE FROM poller_diag_logs WHERE poll_ts_ms < %s"), (cutoff,))
+                cur.execute(
+                    self._sql(
+                        """
+                        DELETE FROM poller_diag_logs
+                        WHERE id NOT IN (
+                            SELECT id FROM poller_diag_logs
+                            ORDER BY poll_ts_ms DESC, id DESC
+                            LIMIT %s
+                        )
+                        """
+                    ),
+                    (max(200, int(max_rows)),),
+                )
+            cur.close()
+            return len(valid_rows)
+
+        return self._run_with_retry(_exec)
+
+    def query_diag_logs(
+        self,
+        vin: Optional[str] = None,
+        start_ms: Optional[int] = None,
+        end_ms: Optional[int] = None,
+        limit: int = 1200,
+    ) -> List[Dict[str, Any]]:
+        clean_vin = (vin or "").strip()
+        safe_limit = max(1, min(int(limit), 2500))
+
+        def _exec(conn: Any) -> List[Dict[str, Any]]:
+            cur = conn.cursor()
+            clauses: List[str] = []
+            params: List[Any] = []
+            if clean_vin:
+                clauses.append("(vin = %s OR vin = 'SYSTEM')")
+                params.append(clean_vin)
+            if start_ms is not None and int(start_ms) > 0:
+                clauses.append("poll_ts_ms >= %s")
+                params.append(int(start_ms))
+            if end_ms is not None and int(end_ms) > 0:
+                clauses.append("poll_ts_ms <= %s")
+                params.append(int(end_ms))
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            params.append(safe_limit)
+            cur.execute(
+                self._sql(
+                    f"""
+                    SELECT id, vin, poll_ts_ms, sts_ts_ms, gap_prev_sec, trip_id,
+                           action, reason_code, gear, speed_kmh, vehicle_state,
+                           locked, ac_on, charge_state, mileage_km, soc, fuel_soc,
+                           has_gps, dist_prev_m, next_wait_sec, note
+                    FROM poller_diag_logs
+                    {where_sql}
+                    ORDER BY poll_ts_ms DESC, id DESC
+                    LIMIT %s
+                    """
+                ),
+                tuple(params),
             )
             rows = [dict(r) for r in cur.fetchall()]
             cur.close()

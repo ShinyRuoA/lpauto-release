@@ -1,10 +1,23 @@
 {
-  "latestVersion": "6.0.7",
-  "latestVersionCode": 6000007,
-  "summary": "新增增程车型逐点 0.1% 高精油量轨迹持久化、途中加油分段核算与 Web 工作台油电去重双账本展示",
+  "latestVersion": "6.3.3",
+  "latestVersionCode": 6003003,
+  "requiresDockerRebuild": false,
+  "summary": "新增魔搭每 30 分钟自动检测 GitHub 无感热更新、离车供电 30 分钟结单缓冲、早出防漏点 20s 临战快采与 Web 脱敏采集诊断日志",
   "highlights": [
-    "track_points 平滑扩展逐点 0.1% 高精浮点 fuel_soc 持久化与增量查询",
-    "支持行驶或驻车途中加油分段核算，精准拆解加油前后真实耗油与加油升数",
-    "Web 工作台全面接入增程单程耗油、百公里油耗、增程反充及轨迹回放油电双显"
-  ]
+    "新增每 30 分钟自动检测 GitHub 最新版无感热更新（逐文件 SHA-256 校验、驻车空闲 0.5s 切换与异常自动回滚）",
+    "挂 P 挡离车供电缓冲升至 30 分钟（停稳电量快照防虚高、插枪秒结单），夜间窗口收窄至 00:30-05:00 且解锁/开门/开空调切 20s 快采",
+    "Web 工作台与行程详情新增「采集诊断日志」一键脱敏复制与 .log 导出（不含经纬度与完整 VIN）"
+  ],
+  "files": {
+    "app.py": "0af5ddd5404b013a85efb72c0c144c71c3d8da1074a2e52a3f046a4a064edab4",
+    "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
+    "db.py": "844532d271616a553cdcbe049eb96634ceb93707e007da251ef559b014769b5e",
+    "guide.html": "c70ca640eec4e9ccb538becbd2030e4f875b85bde4a2dd92c39ceb77d832755e",
+    "leap_client.py": "bee185e3709d74a2f2402bee636b6f674142436c334bb659ee6db4946ef6ca34",
+    "ota_updater.py": "e3d63bb1cf7210a03e210a59714edfacaf2fbb609854682332750c377b752ee0",
+    "poller.py": "5d84b71fae1fa6897e417c0ca53fd5cff668883da935059f7649ead30755f302",
+    "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
+    "service.py": "540a7c764b208dfde2408a00429e2300e5483e4b7818c81ed7368ea2f10126a6",
+    "web_ui.py": "075a5ff28ac184bc795400308e7f96232b09c201b47133f8acd6f426a71f7b3a"
+  }
 }

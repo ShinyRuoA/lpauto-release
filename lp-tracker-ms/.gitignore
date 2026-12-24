@@ -6,6 +6,7 @@
 *.sqlite
 *.sqlite3
 data/
+.local_data/
 __pycache__/
 *.pyc
 .pytest_cache/

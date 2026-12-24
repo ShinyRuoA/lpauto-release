@@ -11,10 +11,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from db import TrackerDatabase
 from leap_client import LeapClient, LeapSession
+from ota_updater import OtaUpdateManager
 from poller import BackgroundTrackPoller
 
-TRACKER_SERVICE_VERSION = "6.0.7"
-TRACKER_SERVICE_VERSION_CODE = 6_000_007
+TRACKER_SERVICE_VERSION = "6.3.3"
+TRACKER_SERVICE_VERSION_CODE = 6_003_003
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
@@ -133,12 +134,14 @@ class TrackerService:
         api_secret: str,
         client_factory: Optional[Callable[[LeapSession], LeapClient]] = None,
         rate_limiter: Optional[AuthRateLimiter] = None,
+        ota_manager: Optional[OtaUpdateManager] = None,
     ):
         self.db = db
         self.poller = poller
         self.api_secret = api_secret.strip()
         self._client_factory = client_factory
         self.rate_limiter = rate_limiter or AuthRateLimiter()
+        self.ota_manager = ota_manager
         self._inherit_checked_keys: set[Tuple[int, str]] = set()
 
     def _build_client(self, session: LeapSession) -> LeapClient:
@@ -158,6 +161,44 @@ class TrackerService:
             return False
         return hmac.compare_digest(token.strip(), expected)
 
+    def get_ota_status(self) -> Dict[str, Any]:
+        if self.ota_manager is not None:
+            return self.ota_manager.status_snapshot()
+        return {
+            "enabled": False,
+            "supervised": False,
+            "active_source": "builtin",
+            "current_version": TRACKER_SERVICE_VERSION,
+            "current_version_code": TRACKER_SERVICE_VERSION_CODE,
+            "builtin_version": TRACKER_SERVICE_VERSION,
+            "builtin_version_code": TRACKER_SERVICE_VERSION_CODE,
+            "github_repo": "stephenwang1011/lpauto-release",
+            "github_branch": "main",
+            "check_interval_sec": 1800,
+            "state": "disabled",
+            "message": "当前运行环境未挂载后台热更新器",
+            "last_check_ms": 0,
+            "last_error": "",
+            "remote_version": TRACKER_SERVICE_VERSION,
+            "remote_version_code": TRACKER_SERVICE_VERSION_CODE,
+            "remote_summary": "",
+            "pending_restart_version": "",
+            "last_updated_version": "",
+            "last_updated_ts_ms": 0,
+            "last_rollback_reason": "",
+            "last_rollback_ts_ms": 0,
+        }
+
+    def trigger_ota_check(self, force_restart: bool = False) -> Dict[str, Any]:
+        if self.ota_manager is None:
+            return {**self.get_ota_status(), "ok": False, "action": "disabled", "error": "当前实例未启用热更新器"}
+        return self.ota_manager.check_and_apply(manual=True, force_restart=force_restart)
+
+    def update_ota_config(self, enabled: bool) -> Dict[str, Any]:
+        if self.ota_manager is None:
+            return {**self.get_ota_status(), "ok": False, "error": "当前实例未启用热更新器"}
+        return {"ok": True, **self.ota_manager.set_auto_update_enabled(enabled)}
+
     def get_status(self) -> Dict[str, Any]:
         session = self.db.load_session()
         vin = session.selected_vin if session else None
@@ -168,6 +209,7 @@ class TrackerService:
             "poller": self.poller.status_snapshot(),
             "live_vehicle": self.poller.live_vehicle_snapshot(vin),
             "storage": self.db.get_stats(vin=vin),
+            "ota": self.get_ota_status(),
         }
 
     def import_session(self, raw_auth: str, phone: str = "", vin: str = "") -> Dict[str, Any]:
@@ -371,3 +413,220 @@ class TrackerService:
         effective_vin = self._resolve_vin(vin)
         updated = self.db.update_trip_energy_breakdowns(vin=effective_vin, items=items or [])
         return {"ok": True, "updated": updated}
+
+    @staticmethod
+    def _mask_vin_for_diag(raw_vin: Optional[str]) -> str:
+        v = (raw_vin or "").strip()
+        if not v or v == "SYSTEM":
+            return v or "--"
+        if len(v) <= 7:
+            return v[:2] + "***"
+        return f"{v[:3]}***{v[-4:]}"
+
+    def query_diag_logs(
+        self,
+        trip_id: Optional[int] = None,
+        vin: Optional[str] = None,
+        start_ms: Optional[int] = None,
+        end_ms: Optional[int] = None,
+        hours: float = 6.0,
+        abnormal_only: bool = False,
+        limit: int = 800,
+    ) -> Dict[str, Any]:
+        from datetime import datetime, timedelta, timezone
+        from leap_client import now_ms
+
+        sh_tz = timezone(timedelta(hours=8))
+
+        def _fmt_bj(ms: Optional[int]) -> str:
+            if not ms or int(ms) <= 0:
+                return "--"
+            return datetime.fromtimestamp(int(ms) / 1000.0, tz=sh_tz).strftime("%Y-%m-%d %H:%M:%S")
+
+        cur_now = now_ms()
+        trip_meta: Optional[Dict[str, Any]] = None
+        eff_vin = self._resolve_vin(vin)
+
+        if trip_id is not None and int(trip_id) > 0:
+            t_row = self.db.get_trip_by_id(int(trip_id))
+            if t_row is not None:
+                t_vin = str(t_row.get("vin") or "")
+                if not eff_vin and t_vin:
+                    eff_vin = t_vin
+                t_s = int(t_row.get("start_time_ms") or 0)
+                t_e_raw = int(t_row.get("end_time_ms") or t_s)
+                t_e = cur_now if str(t_row.get("status") or "") == "active" else max(t_s, t_e_raw)
+                if start_ms is None and t_s > 0:
+                    start_ms = max(1, t_s - 15 * 60_000)
+                if end_ms is None and t_e > 0:
+                    end_ms = t_e + 5 * 60_000
+                trip_meta = {
+                    "id": int(t_row["id"]),
+                    "status": str(t_row.get("status") or ""),
+                    "start_time_ms": t_s,
+                    "end_time_ms": t_e_raw,
+                    "start_time_bj": _fmt_bj(t_s),
+                    "end_time_bj": _fmt_bj(t_e_raw),
+                    "distance_km": t_row.get("distance_km"),
+                    "point_count": t_row.get("point_count"),
+                }
+
+        if start_ms is None and end_ms is None:
+            safe_hours = max(0.25, min(float(hours or 6.0), 72.0))
+            end_ms = cur_now + 60_000
+            start_ms = max(1, int(cur_now - safe_hours * 3_600_000))
+
+        safe_limit = max(1, min(int(limit or 800), 2000))
+        raw_rows = self.poller.query_merged_diag_logs(
+            vin=eff_vin or None,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            limit=safe_limit,
+        )
+
+        abnormal_reasons = {
+            "NO_GPS_COORD",
+            "STS_BACKWARD",
+            "JUMP_MAX_DIST",
+            "JUMP_HIGH_SPEED",
+            "API_ERROR",
+            "CONTAINER_BOOT",
+            "START_NO_GPS",
+            "PARK_DRIFT_FILTERED",
+        }
+        boundary_actions = {"trip_started", "trip_completed", "api_error", "poller_boot", "pre_drive_ready"}
+
+        enriched: List[Dict[str, Any]] = []
+        appended_cnt = 0
+        rejected_cnt = 0
+        api_err_cnt = 0
+        max_gap_sec = 0.0
+
+        for r in raw_rows:
+            p_ts = int(r.get("poll_ts_ms") or 0)
+            s_ts = int(r["sts_ts_ms"]) if r.get("sts_ts_ms") is not None else None
+            sts_lag_sec = round((p_ts - s_ts) / 1000.0, 1) if (s_ts is not None and s_ts > 0) else None
+            gap_val = float(r["gap_prev_sec"]) if r.get("gap_prev_sec") is not None else None
+            if gap_val is not None and gap_val > max_gap_sec:
+                max_gap_sec = gap_val
+
+            act = str(r.get("action") or "")
+            rc = str(r.get("reason_code") or "NONE")
+            if act in ("trip_started", "point_recorded") or rc in ("OK_APPENDED", "SEED_AND_START", "START_DIRECT", "FIRST_GPS_PT", "HEARTBEAT_60S", "FINAL_PARK_STOP"):
+                if bool(r.get("has_gps")):
+                    appended_cnt += 1
+            if rc in ("NO_GPS_COORD", "STS_BACKWARD", "JUMP_MAX_DIST", "JUMP_HIGH_SPEED", "START_NO_GPS"):
+                rejected_cnt += 1
+            if act == "api_error" or rc == "API_ERROR":
+                api_err_cnt += 1
+
+            is_abnormal = (
+                rc in abnormal_reasons
+                or act in boundary_actions
+                or (gap_val is not None and gap_val > 240.0)
+                or (sts_lag_sec is not None and abs(sts_lag_sec) > 180.0)
+            )
+            if abnormal_only and not is_abnormal:
+                continue
+
+            item = {
+                "poll_ts_ms": p_ts,
+                "poll_time_bj": _fmt_bj(p_ts),
+                "sts_ts_ms": s_ts,
+                "sts_lag_sec": sts_lag_sec,
+                "gap_prev_sec": gap_val,
+                "vin_masked": self._mask_vin_for_diag(str(r.get("vin") or "")),
+                "trip_id": r.get("trip_id"),
+                "action": act,
+                "reason_code": rc,
+                "gear": r.get("gear") or "",
+                "speed_kmh": r.get("speed_kmh"),
+                "vehicle_state": r.get("vehicle_state"),
+                "locked": r.get("locked"),
+                "ac_on": r.get("ac_on"),
+                "charge_state": r.get("charge_state"),
+                "mileage_km": r.get("mileage_km"),
+                "soc": r.get("soc"),
+                "fuel_soc": r.get("fuel_soc"),
+                "has_gps": bool(r.get("has_gps")),
+                "dist_prev_m": r.get("dist_prev_m"),
+                "next_wait_sec": r.get("next_wait_sec"),
+                "note": r.get("note") or "",
+                "is_abnormal": is_abnormal,
+            }
+            enriched.append(item)
+
+        poller_cfg = self.poller.status_snapshot().get("config") or {}
+        header_lines = [
+            f"=== 离谱汽车 · 云端采集诊断日志 v{TRACKER_SERVICE_VERSION} (已自动脱敏：不含原始经纬度与完整VIN) ===",
+            f"导出时间(北京): {_fmt_bj(cur_now)} | 车辆: {self._mask_vin_for_diag(eff_vin)}",
+            f"查询时间窗: {_fmt_bj(start_ms)} ~ {_fmt_bj(end_ms)} | 仅看异常: {'是' if abnormal_only else '否'}",
+            (
+                f"调度配置: 行车={poller_cfg.get('driving_interval_sec', 15)}s, "
+                f"临战预备={poller_cfg.get('pre_drive_interval_sec', 20)}s, "
+                f"待命={poller_cfg.get('standby_interval_sec', 30)}s, "
+                f"日间={poller_cfg.get('parked_interval_sec', 90)}s, "
+                f"凌晨({poller_cfg.get('night_window_shanghai', '00:30-05:00')})={poller_cfg.get('night_parked_interval_sec', 180)}s, "
+                f"P挡未下电缓冲={poller_cfg.get('park_finish_sec', 1800)}s"
+            ),
+            f"统计摘要: 返回事件={len(enriched)}条 | 有效写点={appended_cnt} | 无GPS/拒点={rejected_cnt} | 接口报错={api_err_cnt} | 最大采样间隔={max_gap_sec:.1f}s",
+        ]
+        if trip_meta is not None:
+            header_lines.insert(
+                2,
+                f"关联行程 #{trip_meta['id']} ({trip_meta['status']}): {trip_meta['start_time_bj']} -> {trip_meta['end_time_bj']} | 里程={trip_meta['distance_km']}km | 轨迹点={trip_meta['point_count']}个",
+            )
+        header_lines.append("-" * 116)
+        header_lines.append("采样时间(北京)      | 间隔   | sts延迟 | 动作 / 原因码                  | 车况(挡/速/电/锁/AC)   | 里程 / 油电         | GPS / 位移   | 下次 | 备注")
+        header_lines.append("-" * 116)
+
+        row_lines: List[str] = []
+        for it in enriched:
+            gap_s = f"{it['gap_prev_sec']:.0f}s" if it["gap_prev_sec"] is not None else "--"
+            lag_s = f"{it['sts_lag_sec']:+.0f}s" if it["sts_lag_sec"] is not None else "--"
+            act_rc = f"{it['action']}/{it['reason_code']}"
+            g_txt = str(it["gear"] or "-")
+            spd_txt = f"{it['speed_kmh']:.0f}" if it["speed_kmh"] is not None else "-"
+            vs_txt = str(it["vehicle_state"]) if it["vehicle_state"] is not None else "-"
+            lk_txt = ("L" if it["locked"] == 1 else "U") if it["locked"] is not None else "-"
+            ac_txt = ("AC1" if it["ac_on"] == 1 else "AC0") if it["ac_on"] is not None else "-"
+            veh_col = f"{g_txt}/{spd_txt}kmh/v{vs_txt}/{lk_txt}/{ac_txt}"
+            odo_txt = f"{it['mileage_km']:.1f}" if it["mileage_km"] is not None else "--"
+            soc_txt = f"{it['soc']:.1f}%" if it["soc"] is not None else "--"
+            if it["fuel_soc"] is not None:
+                soc_txt += f"+油{it['fuel_soc']:.1f}%"
+            odo_col = f"{odo_txt}km {soc_txt}"
+            gps_txt = "GPS:OK" if it["has_gps"] else "GPS:NO"
+            dist_txt = f" {it['dist_prev_m']:.1f}m" if it["dist_prev_m"] is not None else ""
+            gps_col = gps_txt + dist_txt
+            nxt_txt = f"{it['next_wait_sec']}s" if it["next_wait_sec"] is not None else "--"
+            tid_note = f"T#{it['trip_id']} " if it["trip_id"] is not None else ""
+            note_txt = (tid_note + str(it["note"] or "")).strip()
+            row_lines.append(
+                f"{it['poll_time_bj']:<19} | {gap_s:>6} | {lag_s:>7} | {act_rc:<30} | {veh_col:<22} | {odo_col:<19} | {gps_col:<12} | {nxt_txt:>4} | {note_txt}"
+            )
+
+        if not row_lines:
+            row_lines.append("(当前筛选时间窗内暂无采集日志记录)")
+
+        summary = {
+            "total_count": len(enriched),
+            "raw_window_count": len(raw_rows),
+            "appended_count": appended_cnt,
+            "rejected_count": rejected_cnt,
+            "api_error_count": api_err_cnt,
+            "max_gap_sec": round(max_gap_sec, 1),
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "start_time_bj": _fmt_bj(start_ms),
+            "end_time_bj": _fmt_bj(end_ms),
+        }
+        return {
+            "ok": True,
+            "server_version": TRACKER_SERVICE_VERSION,
+            "vin_masked": self._mask_vin_for_diag(eff_vin),
+            "trip": trip_meta,
+            "summary": summary,
+            "logs": enriched,
+            "report_text": "\n".join(header_lines + row_lines),
+        }
