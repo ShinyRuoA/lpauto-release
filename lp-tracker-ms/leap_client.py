@@ -1674,7 +1674,11 @@ class LeapClient:
         return parse_telemetry(resp, vin=self.session.selected_vin, car_type=self.session.selected_car_type)
 
     @classmethod
-    def probe_gateway_reachability(cls, timeout_sec: float = 10.0) -> Dict[str, Any]:
+    def probe_gateway_reachability(
+        cls,
+        timeout_sec: float = 10.0,
+        http_session: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         """使用无真实用户数据的标准只读请求探测当前网络出口至零跑网关的连通性（仅验证网络与边缘 WAF 是否放行，不代表真实会话业务成功）。"""
         placeholder_vin = "LFZ00000000000000"
         dummy_session = LeapSession(
@@ -1685,11 +1689,11 @@ class LeapClient:
                 account_id="100000",
                 access_token="probe.placeholder.token",
                 refresh_token="probe",
-                key=base64.b64encode(b"0000000000000000").decode("ascii"),
+                sign_key_b64=base64.b64encode(b"0000000000000000").decode("ascii"),
                 access_token_expires_at=9_999_999_999_999,
             ),
         )
-        probe_client = cls(session=dummy_session, timeout_sec=timeout_sec)
+        probe_client = cls(session=dummy_session, http_session=http_session, timeout_sec=timeout_sec)
         target_url = f"{DRIVING_RECORD_HOST}/app/app-signal-service/signal/info/query"
         hdrs = probe_client.new_gateway_headers({"vin": placeholder_vin}, need_login=True)
         hdrs["Content-Type"] = "application/json; charset=UTF-8"

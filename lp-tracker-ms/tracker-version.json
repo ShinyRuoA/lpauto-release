@@ -1,8 +1,8 @@
 {
-  "latestVersion": "6.4.0",
-  "latestVersionCode": 6004000,
+  "latestVersion": "6.4.1",
+  "latestVersionCode": 6004001,
   "requiresDockerRebuild": false,
-  "summary": "恢复干净的标准 OkHttp 协议请求、兼容多平台容器启动并修正远端缓存清单落后提示",
+  "summary": "恢复干净的标准 OkHttp 协议请求、支持只读网关连通性自检并修正远端缓存清单落后提示",
   "highlights": [
     "撤除实验性 WAF 绕过逻辑，恢复标准 OkHttp 协议头与 1.23.08 协议版本对齐",
     "改善网关非 2xx 响应的脱敏诊断标签，并支持标准网关连通性只读探测",
@@ -13,11 +13,11 @@
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
     "db.py": "844532d271616a553cdcbe049eb96634ceb93707e007da251ef559b014769b5e",
     "guide.html": "c70ca640eec4e9ccb538becbd2030e4f875b85bde4a2dd92c39ceb77d832755e",
-    "leap_client.py": "f05b113d884dc0ceaf5622535d5f842de6d76f50b3279c456297fe87fca14860",
+    "leap_client.py": "6ced5fe851cf3e98edc2197203148f6352f0e5c7f270ed50756adeaa609be954",
     "ota_updater.py": "807211230e286449817713b47209b8467479e65a63e5d4d7a36dcc7a75256ad2",
     "poller.py": "5d84b71fae1fa6897e417c0ca53fd5cff668883da935059f7649ead30755f302",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "782d3b27e128cf1d237fe283215e1b1fde4a4d2a7b99df777efc0744b073b189",
+    "service.py": "36654192f35929b759f1e86e360832f2cadbb0756c80a08bf06179a34960ba20",
     "web_ui.py": "075a5ff28ac184bc795400308e7f96232b09c201b47133f8acd6f426a71f7b3a"
   }
 }
