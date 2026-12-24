@@ -1,15 +1,15 @@
 {
-  "latestVersion": "6.3.8",
-  "latestVersionCode": 6003008,
+  "latestVersion": "6.3.9",
+  "latestVersionCode": 6003009,
   "requiresDockerRebuild": false,
-  "summary": "恢复干净的标准 OkHttp 协议请求、改善非 2xx 脱敏错误诊断，并修正远端缓存清单落后时的版本提示",
+  "summary": "恢复干净的标准 OkHttp 协议请求、支持多平台容器兼容启动并修正远端缓存清单落后提示",
   "highlights": [
     "撤除实验性 WAF 绕过逻辑，恢复标准 OkHttp 协议头与 1.23.08 协议版本对齐",
     "改善网关非 2xx 响应的脱敏诊断标签，并支持标准网关连通性只读探测",
     "修正远端 CDN 清单缓存版本低于当前运行版本时的状态提示"
   ],
   "files": {
-    "app.py": "e72ffc0d2f594e3ebcaf7daa7a55eb85fd890e511ba7544426ad376d23f24dcd",
+    "app.py": "59fc188b984f9e0a9c8c9e1661aee316816e167a43c0b97bc47484962344759d",
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
     "db.py": "844532d271616a553cdcbe049eb96634ceb93707e007da251ef559b014769b5e",
     "guide.html": "c70ca640eec4e9ccb538becbd2030e4f875b85bde4a2dd92c39ceb77d832755e",
@@ -17,7 +17,7 @@
     "ota_updater.py": "807211230e286449817713b47209b8467479e65a63e5d4d7a36dcc7a75256ad2",
     "poller.py": "5d84b71fae1fa6897e417c0ca53fd5cff668883da935059f7649ead30755f302",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "b7a5b45dae4bf43fd166988276a0e05a1657da5865bd6566b9102a1193461b45",
+    "service.py": "d88edf492124d5b7a07a9c0b02c37e53c3c3688a29283c56f1df53517bc5351c",
     "web_ui.py": "075a5ff28ac184bc795400308e7f96232b09c201b47133f8acd6f426a71f7b3a"
   }
 }

@@ -22,6 +22,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 os.environ["GRADIO_SSR_MODE"] = "False"
 
+try:
+    import spaces  # type: ignore
+except ImportError:
+    spaces = None
+
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
@@ -45,6 +50,14 @@ logger = logging.getLogger("leapauto-tracker-ms")
 
 DEFAULT_MS_WORKSPACE_DIR = "/mnt/workspace"
 DEFAULT_MS_DB_FILENAME = "leapauto-tracker.db"
+
+
+def _zerogpu_noop() -> str:
+    return "ok"
+
+
+if spaces is not None:
+    _zerogpu_noop = spaces.GPU(duration=1)(_zerogpu_noop)
 
 
 def _build_sqlite_file_url(file_path: Path) -> str:
