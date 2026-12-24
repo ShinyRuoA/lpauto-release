@@ -471,13 +471,27 @@ def create_runtime() -> Tuple[FastAPI, BackgroundTrackPoller]:
     service = TrackerService(db=db, poller=poller, api_secret=api_secret, ota_manager=ota_manager)
 
     fastapi_app = build_fastapi_app(service)
+    mounted_app = fastapi_app
+    if spaces is not None:
+        try:
+            import gradio as gr  # type: ignore
+
+            with gr.Blocks() as gpu_shim:
+                hidden_gpu_btn = gr.Button("noop", visible=False)
+                hidden_gpu_out = gr.Textbox(visible=False)
+                hidden_gpu_btn.click(_zerogpu_noop, inputs=[], outputs=[hidden_gpu_out])
+            mounted_app = gr.mount_gradio_app(fastapi_app, gpu_shim, path="/_gradio", ssr_mode=False)
+            mounted_app.state.tracker_service = service
+        except Exception:
+            mounted_app = fastapi_app
+
     logger.info(
         "LeapAuto ModelScope tracker v%s runtime ready (OTA source=%s, auto_ota=%s).",
         TRACKER_SERVICE_VERSION,
         ota_manager.active_source,
         ota_manager.status_snapshot().get("enabled"),
     )
-    return fastapi_app, poller
+    return mounted_app, poller
 
 
 def main() -> None:
