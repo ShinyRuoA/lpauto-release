@@ -1,10 +1,10 @@
 {
-  "latestVersion": "6.3.6",
-  "latestVersionCode": 6003006,
+  "latestVersion": "6.3.7",
+  "latestVersionCode": 6003007,
   "requiresDockerRebuild": false,
-  "summary": "集成 curl_cffi 原生 BoringSSL 多指纹穿透矩阵、自动路由重核验与可选代理支持",
+  "summary": "新增双斜杠路径归一化差异绕过阿里云盾按精确 URI 匹配的 405 拦截，并保留 BoringSSL 指纹矩阵兜底",
   "highlights": [
-    "修复新网关查询漏带 OkHttp User-Agent 被阿里云盾 WAF 拦截返回 HTTP 405 (query) 的问题",
+    "修复新网关查询触发阿里云盾 WAF 返回 HTTP 405 (query) 的问题，增加语义等价路径归一化回退",
     "对齐零跑官方 App 协议版本号至 1.23.08，已持久化会话加载时自动无感升级版本号",
     "保留每 30 分钟自动从 GitHub 热更新、30 分钟离车供电结单缓冲、20s 临战快采与脱敏诊断日志"
   ],
@@ -13,11 +13,11 @@
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
     "db.py": "844532d271616a553cdcbe049eb96634ceb93707e007da251ef559b014769b5e",
     "guide.html": "c70ca640eec4e9ccb538becbd2030e4f875b85bde4a2dd92c39ceb77d832755e",
-    "leap_client.py": "e8ff498edc144ce627d81feba26d871a5a454462e9301f3941a71bf747a2e37c",
+    "leap_client.py": "44d809c044b409a3710577fc97912a2ea8d149ba65c0c949215da66c1692ba3c",
     "ota_updater.py": "e3d63bb1cf7210a03e210a59714edfacaf2fbb609854682332750c377b752ee0",
     "poller.py": "5d84b71fae1fa6897e417c0ca53fd5cff668883da935059f7649ead30755f302",
     "requirements.txt": "3358247974f60ae0bc375ddcb46769112a3b14e9877813d55193dc2910198400",
-    "service.py": "5842f872a01502a15cc385707f6aba04e66ae3ce19ed7adc3b8419c9205efade",
+    "service.py": "8a6eb04086aebbe5ae4125e270bc1a14367a151af028afd4b2e8a38cf5f5003f",
     "web_ui.py": "075a5ff28ac184bc795400308e7f96232b09c201b47133f8acd6f426a71f7b3a"
   }
 }

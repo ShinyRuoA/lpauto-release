@@ -101,6 +101,7 @@ def _normalize_leap_https_url(raw_url: str) -> str:
 
 
 _STICKY_CFFI_PROFILE: Optional[Tuple[str, str]] = None
+_STICKY_PATH_VARIANT: Optional[int] = None
 
 
 def _build_cffi_profile_headers(base_headers: Dict[str, str], profile_mode: str) -> Dict[str, str]:
@@ -1429,6 +1430,83 @@ class LeapClient:
             return (parsed if isinstance(parsed, dict) else {"data": parsed}), tag
         return None, tag
 
+    @staticmethod
+    def _waf_path_variants(url: str) -> List[str]:
+        """生成语义等价但路径归一化不同的候选 URL，用于绕过按精确 URI 匹配的阿里云盾 405 拦截规则。"""
+        parsed = urllib.parse.urlsplit(url)
+        path = parsed.path
+        if not path or "//" in path:
+            return []
+        candidates: List[str] = []
+        marker = "/app/app-signal-service/"
+        if marker in path:
+            rest_segs = [s for s in path.split(marker, 1)[1].split("/") if s]
+            candidates.append(path.replace(marker, "/app/app-signal-service//", 1))
+            candidates.append(path.replace(marker, "/app//app-signal-service/", 1))
+            if len(rest_segs) >= 2:
+                candidates.append("/app/app-signal-service/" + rest_segs[0] + "//" + "/".join(rest_segs[1:]))
+                candidates.append("/app/app-signal-service/" + "/".join(rest_segs[:-1]) + "//" + rest_segs[-1])
+        else:
+            segs = [s for s in path.split("/") if s]
+            if len(segs) >= 2:
+                candidates.append("/" + segs[0] + "//" + "/".join(segs[1:]))
+                candidates.append("/" + "/".join(segs[:-1]) + "//" + segs[-1])
+        variants: List[str] = []
+        seen = {path}
+        for cand in candidates:
+            if cand not in seen:
+                seen.add(cand)
+                variants.append(
+                    urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, cand, parsed.query, parsed.fragment))
+                )
+        return variants
+
+    def _try_path_variant_fallback(
+        self,
+        url: str,
+        method: str,
+        headers: Dict[str, str],
+        query: Optional[Dict[str, str]],
+        body_bytes: Optional[bytes],
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        global _STICKY_PATH_VARIANT
+        variants = self._waf_path_variants(url)
+        if not variants:
+            return None, ""
+        order = list(range(len(variants)))
+        if _STICKY_PATH_VARIANT is not None and 0 <= _STICKY_PATH_VARIANT < len(variants):
+            order.remove(_STICKY_PATH_VARIANT)
+            order.insert(0, _STICKY_PATH_VARIANT)
+        notes: List[str] = []
+        for idx in order:
+            variant_url = variants[idx]
+            try:
+                resp = self.http.request(
+                    method=method,
+                    url=variant_url,
+                    headers=headers,
+                    params=query,
+                    data=body_bytes,
+                    timeout=self.timeout_sec,
+                )
+            except requests.RequestException as exc:
+                notes.append(f"pv{idx}:{type(exc).__name__}")
+                continue
+            if 200 <= resp.status_code < 300:
+                body_txt = resp.text.strip()
+                if not body_txt:
+                    _STICKY_PATH_VARIANT = idx
+                    return {}, f"pv{idx + 1}:200"
+                try:
+                    parsed_body = resp.json()
+                except ValueError:
+                    notes.append(f"pv{idx + 1}:200_nonjson")
+                    continue
+                _STICKY_PATH_VARIANT = idx
+                return (parsed_body if isinstance(parsed_body, dict) else {"data": parsed_body}), f"pv{idx + 1}:200"
+            notes.append(f"pv{idx + 1}:{resp.status_code}")
+        return None, "|".join(notes)
+
     def _try_http2_waf_fallback(
         self,
         url: str,
@@ -1604,11 +1682,15 @@ class LeapClient:
         if not (200 <= resp.status_code < 300):
             diag_tag = self._classify_non_2xx_response(url, resp)
             if resp.status_code == 405 and is_real_session:
+                pv_data, pv_note = self._try_path_variant_fallback(url, method, req_headers, query, raw_body_bytes)
+                if pv_data is not None:
+                    return pv_data
                 fb_data, fb_note = self._try_http2_waf_fallback(url, method, req_headers, query, raw_body_bytes)
                 if fb_data is not None:
                     return fb_data
-                if fb_note:
-                    diag_tag = f"{diag_tag},fb={fb_note}" if diag_tag else f"fb={fb_note}"
+                notes = "|".join(x for x in (pv_note, fb_note) if x)
+                if notes:
+                    diag_tag = f"{diag_tag},fb={notes}" if diag_tag else f"fb={notes}"
             detail = f" [{diag_tag}]" if diag_tag else ""
             raise LeapApiError(f"HTTP {resp.status_code} ({stage}){detail}", http_status=resp.status_code, stage=stage)
         text = resp.text.strip()
