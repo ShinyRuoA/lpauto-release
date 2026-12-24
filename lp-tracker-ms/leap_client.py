@@ -12,13 +12,18 @@ import json
 import math
 import random
 import re
+import shutil
+import ssl
+import subprocess
 import time
+import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
+from requests.adapters import HTTPAdapter
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
@@ -30,6 +35,68 @@ LAST_WEEK_EC_PATH = "/carownerservice/v3/api/drivingrecord/getLastweekEC"
 DEFAULT_APP_VERSION = "1.23.08"
 DEFAULT_SUB_VERSION = "3.24.5-1"
 DEFAULT_OKHTTP_UA = "okhttp/4.9.3"
+
+# 对齐 Android OkHttp 4.x MODERN_TLS 密码套件顺序，规避云机房 IP 下阿里云盾 WAF 识别 Python 默认 OpenSSL 握手特征
+OKHTTP_MODERN_TLS_CIPHERS = ":".join(
+    [
+        "ECDHE-ECDSA-AES128-GCM-SHA256",
+        "ECDHE-RSA-AES128-GCM-SHA256",
+        "ECDHE-ECDSA-AES256-GCM-SHA384",
+        "ECDHE-RSA-AES256-GCM-SHA384",
+        "ECDHE-ECDSA-CHACHA20-POLY1305",
+        "ECDHE-RSA-CHACHA20-POLY1305",
+        "ECDHE-RSA-AES128-SHA",
+        "ECDHE-RSA-AES256-SHA",
+        "AES128-GCM-SHA256",
+        "AES256-GCM-SHA384",
+        "AES128-SHA",
+        "AES256-SHA",
+    ]
+)
+
+
+class _OkHttpTlsAdapter(HTTPAdapter):
+    """为 requests.Session 注入对齐移动端 OkHttp 的 TLS 上下文，消除默认 urllib3 OpenSSL 指纹差异。"""
+
+    def _build_ssl_context(self) -> ssl.SSLContext:
+        ctx = ssl.create_default_context()
+        try:
+            ctx.set_ciphers(OKHTTP_MODERN_TLS_CIPHERS)
+        except ssl.SSLError:
+            pass
+        try:
+            if hasattr(ctx, "set_ecdh_curve"):
+                ctx.set_ecdh_curve("prime256v1")
+        except Exception:
+            pass
+        return ctx
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> Any:
+        kwargs["ssl_context"] = self._build_ssl_context()
+        return super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, *args: Any, **kwargs: Any) -> Any:
+        kwargs["ssl_context"] = self._build_ssl_context()
+        return super().proxy_manager_for(*args, **kwargs)
+
+
+def configure_okhttp_session(sess: requests.Session) -> requests.Session:
+    """剔除 Python requests 默认暴露的 Accept: */* 与 deflate 头，1:1 对齐真实 Android OkHttp BridgeInterceptor。"""
+    sess.headers.pop("Accept", None)
+    sess.headers["User-Agent"] = DEFAULT_OKHTTP_UA
+    sess.headers["Accept-Encoding"] = "gzip"
+    sess.headers["Connection"] = "Keep-Alive"
+    if not getattr(sess, "_lp_okhttp_tls_mounted", False):
+        sess.mount("https://", _OkHttpTlsAdapter())
+        setattr(sess, "_lp_okhttp_tls_mounted", True)
+    return sess
+
+
+def _normalize_leap_https_url(raw_url: str) -> str:
+    cleaned = (raw_url or "").strip().rstrip("/")
+    if cleaned.startswith("http://") and (".leapmotor.com" in cleaned or ".leapmotor.cn" in cleaned):
+        return "https://" + cleaned[len("http://") :]
+    return cleaned
 
 DEFAULT_PUBLIC_KEY = (
     "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDHUIQKhkwNqJFTZPe98mC1lmpbY9r/"
@@ -663,8 +730,8 @@ class RouteData:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "RouteData":
         return cls(
-            app_region=str(data.get("appRegion") or ""),
-            app_center=str(data.get("appCenter") or ""),
+            app_region=_normalize_leap_https_url(str(data.get("appRegion") or "")),
+            app_center=_normalize_leap_https_url(str(data.get("appCenter") or "")),
         )
 
 
@@ -1144,7 +1211,13 @@ class LeapClient:
     ):
         self.session = session
         self.http = http_session or requests.Session()
-        self.http.headers["User-Agent"] = DEFAULT_OKHTTP_UA
+        if isinstance(self.http, requests.Session):
+            configure_okhttp_session(self.http)
+        else:
+            try:
+                self.http.headers["User-Agent"] = DEFAULT_OKHTTP_UA
+            except Exception:
+                pass
         self.timeout_sec = timeout_sec
         self.on_session_updated = on_session_updated
 
@@ -1245,6 +1318,126 @@ class LeapClient:
             headers["sign"] = sha256_hex(sign_base)
         return headers
 
+    @staticmethod
+    def _classify_non_2xx_response(url: str, resp: Any) -> str:
+        """提取完全脱敏的非 2xx 网关诊断标签（仅含主机名、重定向及 WAF 类型，绝不含 Token、VIN 或坐标）。"""
+        req_host = urllib.parse.urlparse(url).hostname or ""
+        resp_url = str(getattr(resp, "url", "") or url)
+        final_host = urllib.parse.urlparse(resp_url).hostname or req_host
+        bits: List[str] = []
+        if final_host:
+            bits.append(f"host={final_host}")
+        history = getattr(resp, "history", None) or []
+        if history:
+            final_m = getattr(getattr(resp, "request", None), "method", "") or "?"
+            bits.append(f"redir={len(history)}->{final_m}")
+        body_txt = str(getattr(resp, "text", "") or "")
+        hdr_map = getattr(resp, "headers", {}) or {}
+        if "aliyun_waf" in body_txt or 'data-spm"content="a3c0e"' in body_txt or 'data-spm="a3c0e"' in body_txt:
+            m_tr = re.search(r'"traceid"\s*:\s*"([0-9a-fA-F]{12,40})"', body_txt)
+            tr_tag = f":{m_tr.group(1)[:18]}" if m_tr else ""
+            bits.append(f"aliyun_waf_block{tr_tag}")
+        elif "acw_sc__v2" in body_txt and "arg1" in body_txt:
+            bits.append("aliyun_waf_js_challenge")
+        elif "acw_tc" in str(hdr_map.get("Set-Cookie") or hdr_map.get("set-cookie") or ""):
+            bits.append("acw_tc_present")
+        elif body_txt.lstrip().startswith("{"):
+            try:
+                j = json.loads(body_txt)
+                c = j.get("code") if j.get("code") is not None else (j.get("result") or j.get("error_msg") or "")
+                if c != "":
+                    bits.append(f"json_code={str(c)[:24]}")
+            except Exception:
+                bits.append("json_invalid")
+        else:
+            ct = str(hdr_map.get("Content-Type") or "")[:20]
+            bits.append(f"ct={ct},len={len(body_txt)}")
+        return ",".join(bits)
+
+    def _try_http2_waf_fallback(
+        self,
+        url: str,
+        method: str,
+        headers: Dict[str, str],
+        query: Optional[Dict[str, str]],
+        body_bytes: Optional[bytes],
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        """当 urllib3 HTTP/1.1 在云机房 IP 下被阿里云盾 WAF 拦截返回 405 时，自动尝试 HTTP/2 (httpx 或系统 libcurl --http2) 穿透。"""
+        full_url = url
+        if query:
+            qs = urllib.parse.urlencode(query)
+            if qs:
+                full_url = f"{url}{'&' if '?' in url else '?'}{qs}"
+
+        fb_notes: List[str] = []
+
+        # 通道 1：若容器预装了 httpx + h2，优先进程内 HTTP/2 请求
+        try:
+            import httpx  # type: ignore
+
+            with httpx.Client(http2=True, timeout=self.timeout_sec) as h2_client:
+                r_h2 = h2_client.request(method=method.upper(), url=full_url, headers=headers, content=body_bytes)
+                if 200 <= r_h2.status_code < 300:
+                    txt = r_h2.text.strip()
+                    if not txt:
+                        return {}, "httpx_h2:200"
+                    parsed = r_h2.json()
+                    return (parsed if isinstance(parsed, dict) else {"data": parsed}), "httpx_h2:200"
+                fb_notes.append(f"httpx_h2:{r_h2.status_code}")
+        except Exception as exc:
+            fb_notes.append(f"httpx:{type(exc).__name__}")
+
+        # 通道 2：利用 Linux 容器内置系统 libcurl (--http2)，通过 stdin 管道传参（命令行与磁盘 0 凭据暴露）
+        curl_bin = shutil.which("curl")
+        if curl_bin:
+            cfg_lines = [
+                f'url = "{full_url}"',
+                f'request = "{method.upper()}"',
+                "compressed",
+            ]
+            for hk, hv in headers.items():
+                safe_hv = str(hv).replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+                cfg_lines.append(f'header = "{hk}: {safe_hv}"')
+            if body_bytes is not None:
+                body_str = body_bytes.decode("utf-8").replace("\\", "\\\\").replace('"', '\\"')
+                cfg_lines.append(f'data-raw = "{body_str}"')
+            stdin_payload = ("\n".join(cfg_lines) + "\n").encode("utf-8")
+            try:
+                proc = subprocess.run(
+                    [
+                        curl_bin,
+                        "--http2",
+                        "--silent",
+                        "--show-error",
+                        "--max-time",
+                        str(max(5, int(self.timeout_sec))),
+                        "--write-out",
+                        "\n__LP_HTTP_CODE__:%{http_code}",
+                        "--config",
+                        "-",
+                    ],
+                    input=stdin_payload,
+                    capture_output=True,
+                    timeout=self.timeout_sec + 3.0,
+                )
+                out_txt = proc.stdout.decode("utf-8", errors="replace")
+                if "__LP_HTTP_CODE__:" in out_txt:
+                    raw_body, code_str = out_txt.rsplit("__LP_HTTP_CODE__:", 1)
+                    c_num = int(code_str.strip() or "0")
+                    if 200 <= c_num < 300:
+                        clean_b = raw_body.strip()
+                        if not clean_b:
+                            return {}, f"curl_h2:{c_num}"
+                        parsed_c = json.loads(clean_b)
+                        return (parsed_c if isinstance(parsed_c, dict) else {"data": parsed_c}), f"curl_h2:{c_num}"
+                    fb_notes.append(f"curl_h2:{c_num}")
+                else:
+                    fb_notes.append(f"curl_rc:{proc.returncode}")
+            except Exception as exc:
+                fb_notes.append(f"curl:{type(exc).__name__}")
+
+        return None, "|".join(fb_notes)
+
     def _request_json(
         self,
         url: str,
@@ -1254,20 +1447,45 @@ class LeapClient:
         json_body: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         stage = url.rsplit("/", 1)[-1]
+        is_real_session = isinstance(self.http, requests.Session)
+        req_headers = dict(headers or {})
+        raw_body_bytes: Optional[bytes] = None
+        if is_real_session and json_body is not None:
+            raw_body_bytes = json.dumps(json_body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            req_headers.setdefault("Content-Type", "application/json; charset=UTF-8")
+
         try:
-            resp = self.http.request(
-                method=method,
-                url=url,
-                headers=headers,
-                params=query,
-                json=json_body,
-                timeout=self.timeout_sec,
-            )
+            if is_real_session and raw_body_bytes is not None:
+                resp = self.http.request(
+                    method=method,
+                    url=url,
+                    headers=req_headers,
+                    params=query,
+                    data=raw_body_bytes,
+                    timeout=self.timeout_sec,
+                )
+            else:
+                resp = self.http.request(
+                    method=method,
+                    url=url,
+                    headers=headers,
+                    params=query,
+                    json=json_body,
+                    timeout=self.timeout_sec,
+                )
         except requests.RequestException as exc:
             raise LeapApiError(f"网络请求失败({stage}): {type(exc).__name__}", stage=stage) from exc
 
         if not (200 <= resp.status_code < 300):
-            raise LeapApiError(f"HTTP {resp.status_code} ({stage})", http_status=resp.status_code, stage=stage)
+            diag_tag = self._classify_non_2xx_response(url, resp)
+            if resp.status_code == 405 and is_real_session:
+                fb_data, fb_note = self._try_http2_waf_fallback(url, method, req_headers, query, raw_body_bytes)
+                if fb_data is not None:
+                    return fb_data
+                if fb_note:
+                    diag_tag = f"{diag_tag},fb={fb_note}" if diag_tag else f"fb={fb_note}"
+            detail = f" [{diag_tag}]" if diag_tag else ""
+            raise LeapApiError(f"HTTP {resp.status_code} ({stage}){detail}", http_status=resp.status_code, stage=stage)
         text = resp.text.strip()
         if not text:
             return {}
@@ -1566,8 +1784,8 @@ class LeapClient:
         if not isinstance(data, dict) or not data.get("appRegion"):
             raise LeapApiError("车辆路由响应缺少 appRegion", stage="route")
         route = RouteData(
-            app_region=str(data.get("appRegion") or "").rstrip("/"),
-            app_center=str(data.get("appCenter") or "").rstrip("/"),
+            app_region=_normalize_leap_https_url(str(data.get("appRegion") or "")),
+            app_center=_normalize_leap_https_url(str(data.get("appCenter") or "")),
         )
         self.session.route = route
         self._notify_updated()

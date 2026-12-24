@@ -1,8 +1,8 @@
 {
-  "latestVersion": "6.3.4",
-  "latestVersionCode": 6003004,
+  "latestVersion": "6.3.5",
+  "latestVersionCode": 6003005,
   "requiresDockerRebuild": false,
-  "summary": "修复新网关车况查询被阿里云盾 WAF 拦截 HTTP 405 问题，并对齐零跑官方 App 协议版本至 1.23.08",
+  "summary": "对齐真实移动端 OkHttp TLS 密码套件、纯净请求头与 HTTP/2 自动穿透，并增强阿里云盾 WAF 405 脱敏诊断",
   "highlights": [
     "修复新网关查询漏带 OkHttp User-Agent 被阿里云盾 WAF 拦截返回 HTTP 405 (query) 的问题",
     "对齐零跑官方 App 协议版本号至 1.23.08，已持久化会话加载时自动无感升级版本号",
@@ -13,11 +13,11 @@
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
     "db.py": "844532d271616a553cdcbe049eb96634ceb93707e007da251ef559b014769b5e",
     "guide.html": "c70ca640eec4e9ccb538becbd2030e4f875b85bde4a2dd92c39ceb77d832755e",
-    "leap_client.py": "e69d9059a6e1c0c0a09493ba5f402ac60d1f115ff0e9824adb7ae451c2ec1c1a",
+    "leap_client.py": "9b5b4065f0c8befc97ea188f726bc52bebd75d438b84af1de5060bcc123ba409",
     "ota_updater.py": "e3d63bb1cf7210a03e210a59714edfacaf2fbb609854682332750c377b752ee0",
     "poller.py": "5d84b71fae1fa6897e417c0ca53fd5cff668883da935059f7649ead30755f302",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "bc5641d66094bc469228b4341958e22ddf41060aea9a2c37598dc74f479031c0",
+    "service.py": "f8acb4d4cdb8f855618f69021a75c6a134cf17674575dcf187f41a50db817ed6",
     "web_ui.py": "075a5ff28ac184bc795400308e7f96232b09c201b47133f8acd6f426a71f7b3a"
   }
 }
