@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import random
 import re
 import shutil
@@ -97,6 +98,45 @@ def _normalize_leap_https_url(raw_url: str) -> str:
     if cleaned.startswith("http://") and (".leapmotor.com" in cleaned or ".leapmotor.cn" in cleaned):
         return "https://" + cleaned[len("http://") :]
     return cleaned
+
+
+_STICKY_CFFI_PROFILE: Optional[Tuple[str, str]] = None
+
+
+def _build_cffi_profile_headers(base_headers: Dict[str, str], profile_mode: str) -> Dict[str, str]:
+    h = dict(base_headers)
+    if profile_mode == "browser_cors":
+        h["User-Agent"] = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        )
+        h["Accept"] = "application/json, text/plain, */*"
+        h["Accept-Language"] = "zh-CN,zh;q=0.9"
+        h["Origin"] = "https://www.leapmotor.com"
+        h["Referer"] = "https://www.leapmotor.com/"
+        h["Sec-Fetch-Site"] = "same-site"
+        h["Sec-Fetch-Mode"] = "cors"
+        h["Sec-Fetch-Dest"] = "empty"
+    elif profile_mode == "ios_safari":
+        h["User-Agent"] = (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        )
+        h["Accept"] = "application/json, text/plain, */*"
+        h["Accept-Language"] = "zh-CN,zh-Hans;q=0.9"
+    elif profile_mode == "wechat_mp":
+        h["User-Agent"] = (
+            "Mozilla/5.0 (Linux; Android 14; 2410DPN6CC Build/UP1A.231005.007; wv) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/122.0.6261.120 "
+            "Mobile Safari/537.36 XWEB/1220099 MMWEBSDK/20240404 MicroMessenger/8.0.50.2701 "
+            "WeChat/arm64 Weixin NetType/5G Language/zh_CN ABI/arm64 MiniProgramEnv/android"
+        )
+        h["Accept"] = "*/*"
+        h["Referer"] = "https://servicewechat.com/wx8c682b27ce6f16d4/devtools/page-frame.html"
+    else:
+        h["User-Agent"] = DEFAULT_OKHTTP_UA
+        h.pop("Accept", None)
+    return h
 
 DEFAULT_PUBLIC_KEY = (
     "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDHUIQKhkwNqJFTZPe98mC1lmpbY9r/"
@@ -1213,6 +1253,9 @@ class LeapClient:
         self.http = http_session or requests.Session()
         if isinstance(self.http, requests.Session):
             configure_okhttp_session(self.http)
+            proxy_url = os.getenv("LEAP_PROXY_URL", "").strip()
+            if proxy_url:
+                self.http.proxies.update({"http": proxy_url, "https": proxy_url})
         else:
             try:
                 self.http.headers["User-Agent"] = DEFAULT_OKHTTP_UA
@@ -1354,6 +1397,38 @@ class LeapClient:
             bits.append(f"ct={ct},len={len(body_txt)}")
         return ",".join(bits)
 
+    def _try_cffi_impersonate_once(
+        self,
+        full_url: str,
+        method: str,
+        base_headers: Dict[str, str],
+        body_bytes: Optional[bytes],
+        impersonate_target: str,
+        profile_mode: str,
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        from curl_cffi import requests as cffi_requests  # type: ignore
+
+        prof_headers = _build_cffi_profile_headers(base_headers, profile_mode)
+        proxy_url = os.getenv("LEAP_PROXY_URL", "").strip()
+        proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+        r_cf = cffi_requests.request(
+            method=method.upper(),
+            url=full_url,
+            headers=prof_headers,
+            data=body_bytes,
+            impersonate=impersonate_target,
+            proxies=proxies,
+            timeout=self.timeout_sec,
+        )
+        tag = f"cffi_{impersonate_target}_{profile_mode}:{r_cf.status_code}"
+        if 200 <= r_cf.status_code < 300:
+            txt = r_cf.text.strip()
+            if not txt:
+                return {}, tag
+            parsed = r_cf.json()
+            return (parsed if isinstance(parsed, dict) else {"data": parsed}), tag
+        return None, tag
+
     def _try_http2_waf_fallback(
         self,
         url: str,
@@ -1362,7 +1437,8 @@ class LeapClient:
         query: Optional[Dict[str, str]],
         body_bytes: Optional[bytes],
     ) -> Tuple[Optional[Dict[str, Any]], str]:
-        """当 urllib3 HTTP/1.1 在云机房 IP 下被阿里云盾 WAF 拦截返回 405 时，自动尝试 HTTP/2 (httpx 或系统 libcurl --http2) 穿透。"""
+        """当 urllib3 HTTP/1.1 在云机房 IP 下被阿里云盾 WAF 拦截返回 405 时，依次尝试 BoringSSL 指纹伪装 (curl_cffi) 与 HTTP/2 穿透。"""
+        global _STICKY_CFFI_PROFILE
         full_url = url
         if query:
             qs = urllib.parse.urlencode(query)
@@ -1370,6 +1446,34 @@ class LeapClient:
                 full_url = f"{url}{'&' if '?' in url else '?'}{qs}"
 
         fb_notes: List[str] = []
+
+        # 通道 0：Google BoringSSL / Apple Safari 原生 TLS JA3+JA4 + HTTP/2 指纹伪装矩阵 (curl_cffi)
+        try:
+            import curl_cffi  # type: ignore  # noqa: F401
+
+            profiles: List[Tuple[str, str]] = [
+                ("chrome124", "browser_cors"),
+                ("safari17_0", "ios_safari"),
+                ("chrome120", "okhttp_ua"),
+                ("chrome124", "wechat_mp"),
+            ]
+            if _STICKY_CFFI_PROFILE and _STICKY_CFFI_PROFILE in profiles:
+                profiles.remove(_STICKY_CFFI_PROFILE)
+                profiles.insert(0, _STICKY_CFFI_PROFILE)
+
+            for imp_name, p_mode in profiles:
+                try:
+                    data_ok, p_tag = self._try_cffi_impersonate_once(
+                        full_url, method, headers, body_bytes, imp_name, p_mode
+                    )
+                    if data_ok is not None:
+                        _STICKY_CFFI_PROFILE = (imp_name, p_mode)
+                        return data_ok, p_tag
+                    fb_notes.append(p_tag)
+                except Exception as p_exc:
+                    fb_notes.append(f"cffi_{imp_name}:{type(p_exc).__name__}")
+        except ImportError:
+            fb_notes.append("cffi:not_installed")
 
         # 通道 1：若容器预装了 httpx + h2，优先进程内 HTTP/2 请求
         try:
@@ -1453,6 +1557,27 @@ class LeapClient:
         if is_real_session and json_body is not None:
             raw_body_bytes = json.dumps(json_body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
             req_headers.setdefault("Content-Type", "application/json; charset=UTF-8")
+
+        # 若已命中过可穿透 WAF 的 BoringSSL 指纹档位，直接一步走该通道免除首拍 405 探测开销
+        if is_real_session and _STICKY_CFFI_PROFILE is not None:
+            full_sticky_url = url
+            if query:
+                qs_s = urllib.parse.urlencode(query)
+                if qs_s:
+                    full_sticky_url = f"{url}{'&' if '?' in url else '?'}{qs_s}"
+            try:
+                sticky_data, _ = self._try_cffi_impersonate_once(
+                    full_sticky_url,
+                    method,
+                    req_headers,
+                    raw_body_bytes,
+                    _STICKY_CFFI_PROFILE[0],
+                    _STICKY_CFFI_PROFILE[1],
+                )
+                if sticky_data is not None:
+                    return sticky_data
+            except Exception:
+                pass
 
         try:
             if is_real_session and raw_body_bytes is not None:
@@ -1799,14 +1924,44 @@ class LeapClient:
     def fetch_telemetry(self) -> TelemetrySample:
         if not self.session.selected_vin:
             raise LeapApiError("尚未选择车辆 VIN", stage="signal_query")
+        override_host = _normalize_leap_https_url(os.getenv("LEAP_SIGNAL_HOST_OVERRIDE", "").strip())
         route = self.ensure_route()
+        primary_host = override_host or route.app_region
         params = {"vin": self.session.selected_vin}
-        resp = self.gateway_fetch(
-            f"{route.app_region}/app/app-signal-service/signal/info/query",
-            method="POST",
-            params=params,
-            json_body={"vin": self.session.selected_vin},
-        )
+        try:
+            resp = self.gateway_fetch(
+                f"{primary_host}/app/app-signal-service/signal/info/query",
+                method="POST",
+                params=params,
+                json_body={"vin": self.session.selected_vin},
+            )
+        except LeapApiError as exc:
+            if exc.http_status == 405 and not override_host:
+                # 自动向 GLOBAL_HOST 重新核验一次最新车辆路由（验证 GLOBAL_HOST 可达性及是否发生大区网关切换）
+                route_diag = "route_recheck="
+                try:
+                    fresh_route = self.get_car_route()
+                    alt_candidates = [
+                        h
+                        for h in (fresh_route.app_region, fresh_route.app_center)
+                        if h and h != primary_host and h != GLOBAL_HOST
+                    ]
+                    route_diag += f"global_ok(region={urllib.parse.urlparse(fresh_route.app_region).hostname or ''})"
+                    for alt_h in alt_candidates:
+                        try:
+                            resp = self.gateway_fetch(
+                                f"{alt_h}/app/app-signal-service/signal/info/query",
+                                method="POST",
+                                params=params,
+                                json_body={"vin": self.session.selected_vin},
+                            )
+                            return parse_telemetry(resp, vin=self.session.selected_vin, car_type=self.session.selected_car_type)
+                        except LeapApiError:
+                            continue
+                except LeapApiError as r_exc:
+                    route_diag += f"global_err({r_exc.http_status or r_exc.stage})"
+                raise LeapApiError(f"{exc} [{route_diag}]", http_status=exc.http_status, stage=exc.stage) from exc
+            raise
         return parse_telemetry(resp, vin=self.session.selected_vin, car_type=self.session.selected_car_type)
 
     def query_energy_composition(
