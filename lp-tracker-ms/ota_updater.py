@@ -285,8 +285,10 @@ class OtaUpdateManager:
         self.builtin_version = os.getenv("LP_OTA_BUILTIN_VERSION", "").strip() or str(
             builtin_manifest.get("latestVersion") or self.current_version
         )
+        raw_env_bcode = os.getenv("LP_OTA_BUILTIN_VERSION_CODE", "").strip()
+        env_bcode = int(raw_env_bcode) if raw_env_bcode.isdigit() and int(raw_env_bcode) > 0 else 0
         self.builtin_version_code = int(
-            os.getenv("LP_OTA_BUILTIN_VERSION_CODE", "0").strip()
+            env_bcode
             or builtin_manifest.get("latestVersionCode")
             or self.current_version_code
         )

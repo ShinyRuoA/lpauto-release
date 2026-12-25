@@ -209,8 +209,14 @@ def run_supervisor(
 ) -> int:
     resolved_builtin = builtin_dir.resolve()
     resolved_ota_root = (ota_root or resolve_ota_root_dir(resolved_builtin)).resolve()
-    port = int(os.getenv("PORT", "7860"))
-    has_valid_secret = len(os.getenv("API_SECRET", "").strip()) >= 8
+    port = int(os.getenv("PORT") or os.getenv("GRADIO_SERVER_PORT") or "7860")
+    raw_secret = os.getenv("API_SECRET", "").strip()
+    try:
+        from service import validate_api_secret_strength  # type: ignore
+
+        has_valid_secret = validate_api_secret_strength(raw_secret) is None
+    except Exception:
+        has_valid_secret = len(raw_secret) >= 8
 
     shutting_down = False
     active_proc: Optional[subprocess.Popen] = None

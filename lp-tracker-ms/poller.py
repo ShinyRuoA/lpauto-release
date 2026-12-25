@@ -926,23 +926,41 @@ class TripSegmentProcessor:
 
             if active_trip is None:
                 # 优先借用紧邻的上一驻车有效点作为行程起跑点（保留精准车位坐标、起点里程与电量），
-                # 但若车辆此前隔夜/长时休眠导致 prev_sample.ts_ms（车机 sts）远早于本次起步时刻，
+                # 兼容夜间超深休眠（900s ± 抖动）或用户自定义长夜间间隔下的刷卡盲开起步，
+                # 若车辆此前长时休眠导致 prev_sample.ts_ms（车机 sts）远早于本次起步时刻，
                 # 则将起跑点时间戳校准至本次起步附近，严禁把昨晚休眠时间当成本趟出发时刻。
+                effective_seed_max_age_ms = max(
+                    self.config.start_point_max_age_ms,
+                    int(max(self.config.night_parked_interval_sec, ULTRA_DEEP_SLEEP_NIGHT_SEC) * 1.45 * 1000),
+                )
                 seed_sample: Optional[TelemetrySample] = None
                 if (
                     prev_sample is not None
                     and prev_sample.lat is not None
                     and prev_sample.lon is not None
-                    and 0 <= sample.received_at_ms - prev_sample.received_at_ms <= self.config.start_point_max_age_ms
                 ):
-                    if sample.lat is None or sample.lon is None or not is_location_jump(
-                        prev_sample.lat,
-                        prev_sample.lon,
-                        prev_sample.received_at_ms,
-                        sample.lat,
-                        sample.lon,
-                        sample.received_at_ms,
-                        self.config,
+                    prev_age_ms = sample.received_at_ms - prev_sample.received_at_ms
+                    same_parked_mileage = (
+                        prev_sample.mileage_km is None
+                        or sample.mileage_km is None
+                        or 0.0 <= (sample.mileage_km - prev_sample.mileage_km) <= 2.0
+                    )
+                    within_seed_window = (
+                        0 <= prev_age_ms <= self.config.start_point_max_age_ms
+                        or (0 <= prev_age_ms <= effective_seed_max_age_ms and same_parked_mileage)
+                    )
+                    if within_seed_window and (
+                        sample.lat is None
+                        or sample.lon is None
+                        or not is_location_jump(
+                            prev_sample.lat,
+                            prev_sample.lon,
+                            prev_sample.received_at_ms,
+                            sample.lat,
+                            sample.lon,
+                            sample.received_at_ms,
+                            self.config,
+                        )
                     ):
                         ts_gap = sample.ts_ms - prev_sample.ts_ms
                         if 0 <= ts_gap <= self.config.start_ts_max_gap_ms:
@@ -972,13 +990,14 @@ class TripSegmentProcessor:
                 eff_start_soc = start_ref.soc
                 eff_start_fuel_soc = start_ref.fuel_soc
                 # 地库无 GPS（prev_sample.lat is None）或早晨首次出车距上次夜间巡检略超 15 分钟时，
-                # 只要上一驻车样本在 30 分钟内、里程连续且期间未补能，仍继承驻车基线的真实起点里程与起点电量，
+                # 只要上一驻车样本在合理休眠周期内、里程连续且期间未补能，仍继承驻车基线的真实起点里程与起点电量，
                 # 避免把驶出地库爬坡后的已掉电读数错当成 start_soc 导致 1km 级短途耗电归零。
+                effective_baseline_max_age_ms = max(30 * 60 * 1000, effective_seed_max_age_ms)
                 if (
                     seed_sample is None
                     and prev_sample is not None
                     and not prev_sample.is_driving
-                    and 0 <= (sample.received_at_ms - prev_sample.received_at_ms) <= 30 * 60 * 1000
+                    and 0 <= (sample.received_at_ms - prev_sample.received_at_ms) <= effective_baseline_max_age_ms
                     and prev_sample.mileage_km is not None
                     and (
                         sample.mileage_km is None
@@ -2490,6 +2509,9 @@ class BackgroundTrackPoller:
             self._diag_idle_context.clear()
             self._prev_diag_poll_ts_ms = 0
         self.last_result = {}
+        self.last_error = ""
+        self.consecutive_errors = 0
+        self.consecutive_waf_blocks = 0
 
     def clear_diag_memory(self) -> int:
         """仅清空内存中的采集诊断日志环形缓冲与静置上下文，不影响当前行程或车辆状态快照。"""

@@ -181,6 +181,92 @@ SECURITY_RESPONSE_HEADERS = {
     "X-Robots-Tag": "noindex, nofollow, noarchive",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
 }
+_SECURITY_HEADER_BYTES: Tuple[Tuple[bytes, bytes], ...] = tuple(
+    (k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in SECURITY_RESPONSE_HEADERS.items()
+)
+
+
+class _RequestBodyTooLargeError(Exception):
+    def __init__(self, max_bytes: int):
+        super().__init__(f"body exceeds {max_bytes}")
+        self.max_bytes = max_bytes
+
+
+class _SecurityAndBodyLimitMiddleware:
+    """纯 ASGI 流式请求体防洪上限 + 全站安全响应头中间件（兼容 Content-Length 与 chunked 分块流，超限瞬间中断读取零多余内存占用）。"""
+
+    def __init__(self, app: Any):
+        self.app = app
+
+    async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path") or "")
+        max_bytes = (
+            MAX_ARCHIVE_IMPORT_BODY_BYTES
+            if path.endswith("/api/backup/import-trips")
+            else MAX_DEFAULT_REQUEST_BODY_BYTES
+        )
+
+        for raw_k, raw_v in scope.get("headers") or ():
+            if raw_k.lower() == b"content-length":
+                try:
+                    cl_val = int(raw_v.decode("latin-1").strip())
+                except ValueError:
+                    bad_resp = JSONResponse(
+                        status_code=400,
+                        content={"detail": "无效的 Content-Length 请求头"},
+                        headers=SECURITY_RESPONSE_HEADERS,
+                    )
+                    await bad_resp(scope, receive, send)
+                    return
+                if cl_val > max_bytes:
+                    too_large = JSONResponse(
+                        status_code=413,
+                        content={"detail": f"请求体超出安全大小上限（最大允许 {max_bytes // 1024} KB）"},
+                        headers=SECURITY_RESPONSE_HEADERS,
+                    )
+                    await too_large(scope, receive, send)
+                    return
+                break
+
+        seen_bytes = 0
+        response_started = False
+
+        async def guarded_receive() -> Dict[str, Any]:
+            nonlocal seen_bytes
+            msg = await receive()
+            if msg.get("type") == "http.request":
+                chunk = msg.get("body") or b""
+                seen_bytes += len(chunk)
+                if seen_bytes > max_bytes:
+                    raise _RequestBodyTooLargeError(max_bytes)
+            return msg
+
+        async def guarded_send(msg: Dict[str, Any]) -> None:
+            nonlocal response_started
+            if msg.get("type") == "http.response.start":
+                response_started = True
+                hdrs = list(msg.get("headers") or [])
+                existing = {k.lower() for k, _ in hdrs}
+                for hk_b, hv_b in _SECURITY_HEADER_BYTES:
+                    if hk_b not in existing:
+                        hdrs.append((hk_b, hv_b))
+                msg = {**msg, "headers": hdrs}
+            await send(msg)
+
+        try:
+            await self.app(scope, guarded_receive, guarded_send)
+        except _RequestBodyTooLargeError:
+            if not response_started:
+                too_large = JSONResponse(
+                    status_code=413,
+                    content={"detail": f"请求体超出安全大小上限（最大允许 {max_bytes // 1024} KB）"},
+                    headers=SECURITY_RESPONSE_HEADERS,
+                )
+                await too_large(scope, receive, send)
 
 
 def build_fastapi_app(service: TrackerService) -> FastAPI:
@@ -192,41 +278,7 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
         openapi_url=None,
     )
     app.add_middleware(GZipMiddleware, minimum_size=500)
-
-    @app.middleware("http")
-    async def security_headers_and_body_size_guard(request: Request, call_next):
-        max_bytes = (
-            MAX_ARCHIVE_IMPORT_BODY_BYTES
-            if request.url.path.endswith("/api/backup/import-trips")
-            else MAX_DEFAULT_REQUEST_BODY_BYTES
-        )
-        cl_raw = request.headers.get("content-length")
-        if cl_raw:
-            try:
-                if int(cl_raw) > max_bytes:
-                    return JSONResponse(
-                        status_code=413,
-                        content={"detail": f"请求体超出安全大小上限（最大允许 {max_bytes // 1024} KB）"},
-                        headers=SECURITY_RESPONSE_HEADERS,
-                    )
-            except ValueError:
-                return JSONResponse(
-                    status_code=400,
-                    content={"detail": "无效的 Content-Length 请求头"},
-                    headers=SECURITY_RESPONSE_HEADERS,
-                )
-        if request.method in ("POST", "PUT", "PATCH"):
-            body_bytes = await request.body()
-            if len(body_bytes) > max_bytes:
-                return JSONResponse(
-                    status_code=413,
-                    content={"detail": f"请求体超出安全大小上限（最大允许 {max_bytes // 1024} KB）"},
-                    headers=SECURITY_RESPONSE_HEADERS,
-                )
-        resp = await call_next(request)
-        for hk, hv in SECURITY_RESPONSE_HEADERS.items():
-            resp.headers.setdefault(hk, hv)
-        return resp
+    app.add_middleware(_SecurityAndBodyLimitMiddleware)
 
     def require_secret(
         request: Request,
@@ -235,6 +287,7 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
         client_key = extract_client_ip(
             request.headers.get("x-forwarded-for"),
             request.client.host if request.client else "unknown",
+            request.headers.get("x-real-ip"),
         )
         locked, retry_sec = service.rate_limiter.is_locked(client_key)
         if locked:
@@ -611,8 +664,7 @@ def main() -> None:
         app,
         host="0.0.0.0",
         port=port,
-        proxy_headers=True,
-        forwarded_allow_ips="*",
+        proxy_headers=False,
     )
     uv_server = uvicorn.Server(uv_config)
     ota_restart_flag = {"requested": False}

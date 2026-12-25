@@ -1,23 +1,23 @@
 {
-  "latestVersion": "6.4.8",
-  "latestVersionCode": 6004008,
+  "latestVersion": "6.4.9",
+  "latestVersionCode": 6004009,
   "requiresDockerRebuild": false,
-  "summary": "新增车机深度休眠自适应阶梯降频（减少 ~70% 无效空刷防风控）与 WAF 405/403 自动长冷却熔断保护",
+  "summary": "服务端全链路审核加固：修复 Uvicorn 反代 IP 绕过与共享隧道误锁、API_SECRET 轮换平滑自愈、超深休眠盲开起点接续与流式请求体防洪",
   "highlights": [
-    "防封隐身升级：检测到锁车下电且车机 sts 冻结满 1h / 6h 自动阶梯退避至 5~7 分钟（夜间 10~15 分钟），蓝牙靠近/解锁/开 App 0 秒瞬时唤醒快采",
-    "WAF 智能熔断：连续遭遇 405/403 WAF 拦截时自动进入 30~60 分钟避险长冷却并锁定后台自动 boost，防止高频硬撞触发封禁",
-    "保留 v6.4.7 全套 Web 公网安全加固（阶梯防爆破、防伪造 XFF、HttpOnly 免明文落浏览器、防搜索引擎收录与请求体防洪上限）"
+    "修复 Uvicorn proxy_headers 架空防伪造 XFF 的隐患，支持多级内网反代从右向左提取真实客户端 IP 及本地隧道 60s 封顶防误锁，升级纯 ASGI 流式超大包秒断拦截",
+    "修复轮换 API_SECRET 后旧会话解密抛错导致全站 500 死锁的问题，现支持改密码后无缝查看历史行程与手机一键重绑覆盖",
+    "优化夜间超深休眠（15m±抖动）及自定义长休眠窗口下的刷卡盲开驻车起点接续，并修复 builtin_version_code 显示为 0 与守护端口兼容"
   ],
   "files": {
-    "app.py": "c172c0ab278e2e7e4cc61ee78372cc0da95f95a76974ec91d2bf6faea80fb4ca",
-    "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
-    "db.py": "8dd16ee7f3c9951b2bf2af616c634f52e01a8d5e8b629e3c61d0556f6c53913a",
+    "app.py": "56a959391846ff735c6215bc369a39238ea706a57c33c8ea21fccfd8074d241f",
+    "bootstrap.py": "452b84b939d9614e61da61692e7ec27152c7809d939810d40794162632a60798",
+    "db.py": "4074e9d561f5a3fd801d05fa5584b629666cb4012448219abc6861cdc3b422eb",
     "guide.html": "1e850bfc2b17750a122c02c07aec5efdf39e26ffb72ec70a7a62cf9d6f2b4786",
     "leap_client.py": "6ced5fe851cf3e98edc2197203148f6352f0e5c7f270ed50756adeaa609be954",
-    "ota_updater.py": "807211230e286449817713b47209b8467479e65a63e5d4d7a36dcc7a75256ad2",
-    "poller.py": "446b2670f3b7d07f0ef73d72791825e23d8b7ff9dde855d4946719f685986a9f",
+    "ota_updater.py": "4c4a105c4ddd71800a2ce6e61d129bad1f78bc20c4cea187c107cfc9f7dc5c34",
+    "poller.py": "7d7be1fd03a5b36396bd131a1ed1a6bfbff407227ef6477a87040ec2292aa394",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "0fa80972db05482ab387a93160bc9b81e6f3e70963e8b58c750c83f78cff893e",
+    "service.py": "6231a65453cb2b7d7399138f8a03f79d692efd9994a7960af120a223a571f32d",
     "web_ui.py": "88c1677f2ec7faf94e704bd5ba27e8fd2ebb61f4959ac0173351052bbc81f7e1"
   }
 }

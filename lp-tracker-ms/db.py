@@ -989,7 +989,15 @@ class TrackerDatabase:
             return str(row["session_cipher"]) if row else None
 
         cipher_text = self._run_with_retry(_exec)
-        decoded = self.cipher.decrypt_json(cipher_text) if cipher_text else None
+        decoded: Optional[Dict[str, Any]] = None
+        if cipher_text:
+            try:
+                raw_dec = self.cipher.decrypt_json(cipher_text)
+                if isinstance(raw_dec, dict):
+                    decoded = raw_dec
+            except ValueError:
+                # 更换 API_SECRET 后旧密文无法用新密钥解密：平滑降级为待重新同步凭据状态，避免全站接口报 500 死锁
+                decoded = None
         with self._lock:
             self._session_cache_dict = dict(decoded) if decoded else None
             self._session_cache_loaded = True

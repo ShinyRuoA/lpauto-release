@@ -15,8 +15,8 @@ from leap_client import LeapClient, LeapSession
 from ota_updater import OtaUpdateManager
 from poller import BackgroundTrackPoller, PollerConfigValidationError
 
-TRACKER_SERVICE_VERSION = "6.4.8"
-TRACKER_SERVICE_VERSION_CODE = 6_004_008
+TRACKER_SERVICE_VERSION = "6.4.9"
+TRACKER_SERVICE_VERSION_CODE = 6_004_009
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
@@ -97,20 +97,50 @@ def _is_trusted_proxy_peer(peer_host: Optional[str]) -> bool:
         return False
 
 
-def extract_client_ip(xff_header: Optional[str], fallback_host: Optional[str] = "unknown") -> str:
-    """提取真实来源 IP：内网反代后取 X-Forwarded-For 最右侧追加 IP；若公网裸露端口直连则忽略伪造的 XFF 头强制取真实 TCP 对端 IP。"""
+def _is_public_ip_literal(raw: Optional[str]) -> bool:
+    txt = (raw or "").strip()
+    if not txt:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(txt.split("%")[0])
+        return not any(ip_obj in net for net in _TRUSTED_PROXY_NETS)
+    except ValueError:
+        return False
+
+
+def extract_client_ip(
+    xff_header: Optional[str],
+    fallback_host: Optional[str] = "unknown",
+    x_real_ip: Optional[str] = None,
+) -> str:
+    """提取真实来源 IP：
+    1. 公网裸露端口直连（对端非受信任反代网段）：忽略任何伪造的 X-Forwarded-For / X-Real-IP，强制取真实 TCP 对端 IP；
+    2. 受信任反代后：从右向左遍历 X-Forwarded-For 自动跳过多级内网反代跳点，提取最右侧首个公网客户端 IP（无公网 IP 时回退 X-Real-IP 或内网局域网客户端 IP）。
+    """
     clean_host = (fallback_host or "").strip()
-    if xff_header and _is_trusted_proxy_peer(clean_host):
+    if not _is_trusted_proxy_peer(clean_host):
+        return (clean_host or "unknown")[:64]
+
+    if xff_header:
         parts = [p.strip() for p in xff_header.split(",") if p.strip()]
+        for candidate in reversed(parts):
+            if _is_public_ip_literal(candidate):
+                return candidate[:64]
+        if x_real_ip and _is_public_ip_literal(x_real_ip):
+            return x_real_ip.strip()[:64]
         if parts:
             return parts[-1][:64]
+
+    if x_real_ip and x_real_ip.strip():
+        return x_real_ip.strip()[:64]
     return (clean_host or "unknown")[:64]
 
 
 class AuthRateLimiter:
-    """内存滑动窗口 + 阶梯指数退避防爆破限流器（初犯锁 5 分钟 -> 再犯锁 30 分钟 -> 累犯锁 6 小时，正确密钥零延迟放行）。"""
+    """内存滑动窗口 + 阶梯指数退避防爆破限流器（初犯锁 5 分钟 -> 再犯锁 30 分钟 -> 累犯锁 6 小时；未透传真实 IP 的本地隧道共享地址封顶 60s 防误锁车主）。"""
 
     MAX_TRACKED_KEYS = 512
+    SHARED_PROXY_PEER_MAX_LOCKOUT_SEC = 60.0
 
     def __init__(
         self,
@@ -176,6 +206,8 @@ class AuthRateLimiter:
                 self._strikes[key] = strike
                 multiplier = 1.0 if strike == 1 else (6.0 if strike == 2 else 72.0)
                 penalty_sec = min(self.max_lockout_sec, self.lockout_sec * multiplier)
+                if _is_trusted_proxy_peer(key):
+                    penalty_sec = min(penalty_sec, self.SHARED_PROXY_PEER_MAX_LOCKOUT_SEC)
                 lock_until = cur + penalty_sec
                 self._locked_until[key] = lock_until
                 self._failures.pop(key, None)
@@ -295,6 +327,8 @@ class TrackerService:
             updated = client.import_raw_auth(raw_text=raw_auth, phone=phone, target_vin=vin)
             self.db.save_session(updated)
             self.poller.consecutive_errors = 0
+            self.poller.consecutive_waf_blocks = 0
+            self.poller.last_error = ""
             self.poller.wake()
             return {"ok": True, "session": updated.masked_summary()}
 
