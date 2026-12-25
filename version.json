@@ -1,9 +1,9 @@
 {
-  "versionName": "6.3.3",
-  "versionCode": 6003003,
-  "tagName": "v6.3.3",
-  "publishedAt": "2026-12-24T09:25:25Z",
-  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.3.3/-6.3.3.apk",
-  "sha256": "c88568ddc6c7601a03578d948f877db6fd58694243ef7136bf22ba57a68147da",
-  "updateDescription": "1. 优化挂 P 挡离车供电行程结单缓冲至 30 分钟：中途临停不断单，锁车下电或插枪充电立即结单，并支持停稳电量快照回溯防短途能耗虚高\n2. 升级云端轨迹采集服务（同步至 v6.3.3）：支持魔搭每 30 分钟自动检测 GitHub 无感热更新，夜间窗口收窄至 00:30-05:00 且解锁/开门/远程开空调自动切 20s 快采防早出前段漏点，Web 端新增一键脱敏「采集诊断日志」\n3. 加固纯电与增程动力识别并支持手动兜底：支持官方款型码与词边界印证、设置页「自动/纯电/增程」手动强制切换及能耗看板缓存联动清理\n4. 优化行驶轨迹道路纠偏：自动识别并裁剪跨双实线原地掉头时多画的前方红绿灯往返轨迹，还原平滑原地掉头弧线\n5. 设置页「数据与互联服务」新增「车况信号调试」工具，支持实时拉取报文查看、信号中文检索与一键复制排查\n6. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
+  "versionName": "6.4.2",
+  "versionCode": 6004002,
+  "tagName": "v6.4.2",
+  "publishedAt": "2026-12-25T01:36:47Z",
+  "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.4.2/-6.4.2.apk",
+  "sha256": "773adef8af74e283eaeb9f1cd7ad8e44a6814cce6d8939125c6450947f9a59b7",
+  "updateDescription": "1. 魔搭服务器已被零跑无情封杀，请选自有服务器进行部署或者其他云服务器部署采集服务；动态轨迹服务同步升级通用服务器配置：保持极简两框布局，支持家庭局域网 NAS / Tailscale 异地组网地址与任意 HTTPS 服务地址\n2. 主界面右上角「设置」按钮新增更新提醒角标：检测到 App 或已配置的轨迹采集服务有更新时亮起琥珀橙镂空圆点并联动高亮指引\n3. 对齐零跑官方 App 协议版本号至 1.23.08，轨迹采集服务端同步升级至 v6.4.2（支持跨实例历史行程归档迁移、通用 Docker Compose 部署与双模式 AI 辅助/自动配置教程）\n4. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
 }
