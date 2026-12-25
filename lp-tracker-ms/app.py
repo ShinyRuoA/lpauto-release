@@ -476,7 +476,18 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
         raw_ids = payload.get("trip_ids") if isinstance(payload, dict) else None
         if not isinstance(raw_ids, list):
             raise HTTPException(status_code=400, detail="trip_ids 必须为数组")
-        max_pts = int(payload.get("max_points_per_trip") or 5000) if isinstance(payload, dict) else 5000
+        raw_max = payload.get("max_points_per_trip") if isinstance(payload, dict) else None
+        if raw_max is None:
+            max_pts = 5000
+        elif isinstance(raw_max, bool):
+            raise HTTPException(status_code=400, detail="max_points_per_trip 必须为正整数")
+        else:
+            try:
+                max_pts = int(raw_max)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="max_points_per_trip 必须为正整数") from exc
+            if max_pts <= 0:
+                raise HTTPException(status_code=400, detail="max_points_per_trip 必须为正整数")
         return service.query_tracks_batch(trip_ids=raw_ids, max_points_per_trip=max_pts)
 
     app.state.tracker_service = service

@@ -344,7 +344,7 @@
           </div>
         </div>
         <div class="step-p">
-          第二框填入 <code>API_SECRET</code> → 先点 <b>「保存测试」</b> → 再点 <b>「同步凭据」</b> 即完成全部配置！
+          第二框填入 <code>API_SECRET</code> → 直接点击 <b>「保存」</b>，App 会自动完成连通测试、机房 405 预检、凭据同步与首次实车采样验收！
         </div>
       </article>
     </div>
@@ -413,10 +413,10 @@
         </div>
         <div class="step-p">
           2. 若所用免费容器平台空闲会休眠，可在免费 <a href="https://uptimerobot.com" target="_blank" rel="noopener">uptimerobot.com</a> 新建监控：类型选 <b>Keyword monitoring</b>，URL 填 <code>https://你的服务域名/health</code>，关键词填 <code>leapauto-tracker</code>，条件选 <b>Start incident when keyword does not exist</b>。<br/>
-          3. 回到手机 App「动态轨迹服务配置」填入该 HTTPS 地址与 <code>API_SECRET</code> → <b>「保存测试」→「同步凭据」</b>！
+          3. 回到手机 App「动态轨迹服务配置」填入该 HTTPS 地址与 <code>API_SECRET</code> → 直接点击 <b>「保存」</b>（自动完成连通检测、凭据同步与首次实车采样验收）！
         </div>
         <div class="good-box">
-          💡 <b>通用「家庭共享副账号」防顶号技巧</b>：在零跑官方 App 用家人手机号开通共享副账号 → 在离谱汽车 App 临时登录副账号点一次「同步凭据」喂给服务端 → 退出登回车主主账号（退出账号不会清空轨迹配置！服务端用副号后台采轨迹，手机用主号日常控车+看充电记录，彻底解耦永不互踢）。
+          💡 <b>通用「家庭共享副账号」防顶号技巧</b>：在零跑官方 App 用家人手机号开通共享副账号 → 在离谱汽车 App 临时登录副账号点一次「保存」把副账号喂给服务端 → 退出登回车主主账号（退出账号不会清空轨迹配置！主账号回来后即便再点「保存」也会智能保留云端已在线的副账号凭据不覆盖，彻底解耦永不互踢）。
         </div>
       </article>
     </div>
@@ -605,7 +605,7 @@
       "1. 获取通用部署包：https://github.com/stephenwang1011/lpauto-release （解压或 git clone 进入 lp-tracker-ms 目录，默认监听 7860 端口）",
       "2A. 【自有云服务器 VPS / 家庭 NAS / 软路由 / 常开电脑（自带本地 SQLite）】一行启动：API_SECRET=自定义16位强密码 docker compose up -d --build （无 Docker 可跑：pip install -r requirements.txt && API_SECRET=强密码 python -u bootstrap.py --entry app.py）。公网服务器用 Caddy/Nginx/Lucky 配 HTTPS 反代 7860；无公网 IP 或家庭 NAS 推荐装免费 Tailscale 填 http://100.x.y.z:7860 或局域网 http://192.168.x.x:7860",
       "2B. 【免服务器容器云（HF / Render / Koyeb / Zeabur 等 + 免费 Neon PG 库）】① https://neon.tech 建库复制 postgresql:// 连接串；② 将 Dockerfile.universal 改名为 Dockerfile 部署到容器云（HF Space 选 Docker+Public），Secrets 配置 API_SECRET 与 DATABASE_URL；③ 复制分配的 HTTPS 运行域名（可选配 UptimeRobot Keyword monitoring 监控 /health 关键词 leapauto-tracker，条件 Start incident when keyword does not exist）",
-      "3. 回到手机 App「设置 -> 动态轨迹服务配置」，填入服务地址和 API_SECRET 两项 -> 保存测试 -> 同步凭据即可！"
+      "3. 回到手机 App「设置 -> 动态轨迹服务配置」，填入服务地址和 API_SECRET 两项 -> 直接点击「保存」（自动完成连通检测、凭据同步与首次实车采样验收）即可！"
     ].join("\n");
     window.copyTxt(pack, "✅ 全平台通用部署速查包已复制！去微信粘贴发给电脑即可");
   };

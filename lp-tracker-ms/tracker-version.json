@@ -9,13 +9,13 @@
     "保留 Web 动态采集频率与夜间防风控时段设置（内置四重防封硬性安全红线）"
   ],
   "files": {
-    "app.py": "1cbffe8473365468a442c4801c3a88e7de044eaec44f98be3e6ce5d98c486311",
+    "app.py": "756db2588bbdcce70a7df6651e900a093465342a6d6bfe9581d3f1769f83f64e",
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
     "db.py": "ce7c1ef1662d60da3422c271887e2796867b971987caff109c2778f873f220bb",
     "guide.html": "1e850bfc2b17750a122c02c07aec5efdf39e26ffb72ec70a7a62cf9d6f2b4786",
     "leap_client.py": "6ced5fe851cf3e98edc2197203148f6352f0e5c7f270ed50756adeaa609be954",
     "ota_updater.py": "807211230e286449817713b47209b8467479e65a63e5d4d7a36dcc7a75256ad2",
-    "poller.py": "768c06c2c2faefd0509862c4e3a411efb2235989cdb27216fedc48c6b9b7fdba",
+    "poller.py": "e119876c8ec726e705eef8b811874266088921b00ce5f06fc36f8ab81dda0796",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
     "service.py": "19649095fe25d3bec079f03036cb54497d06987346f1f69246ad5aa7f7be703b",
     "web_ui.py": "b4bdd6231976841b00de93bbf2ccfd480e94e30fdecb13a146e693cb03d85063"

@@ -184,13 +184,19 @@ class PollerConfig:
                 val = default
             return max(low, min(high, val))
 
+        driving = _env_int("POLL_DRIVING_SEC", 15, 10, 120)
+        pre_drive = max(driving, _env_int("POLL_PRE_DRIVE_SEC", 20, 15, 180))
+        standby = max(pre_drive, _env_int("POLL_STANDBY_SEC", 30, 20, 300))
+        charging = _env_int("POLL_CHARGING_SEC", 90, 60, 600)
+        parked = _env_int("POLL_PARKED_SEC", 90, 60, 1800)
+        night_parked = max(parked, _env_int("POLL_NIGHT_PARKED_SEC", 180, 120, 3600))
         return cls(
-            driving_interval_sec=_env_int("POLL_DRIVING_SEC", 15, 10, 120),
-            pre_drive_interval_sec=_env_int("POLL_PRE_DRIVE_SEC", 20, 15, 180),
-            standby_interval_sec=_env_int("POLL_STANDBY_SEC", 30, 20, 300),
-            charging_interval_sec=_env_int("POLL_CHARGING_SEC", 90, 60, 600),
-            parked_interval_sec=_env_int("POLL_PARKED_SEC", 90, 60, 1800),
-            night_parked_interval_sec=_env_int("POLL_NIGHT_PARKED_SEC", 180, 120, 3600),
+            driving_interval_sec=driving,
+            pre_drive_interval_sec=pre_drive,
+            standby_interval_sec=standby,
+            charging_interval_sec=charging,
+            parked_interval_sec=parked,
+            night_parked_interval_sec=night_parked,
             parked_jitter_ratio=_env_float("POLL_JITTER_RATIO", 0.15, 0.10, 0.35),
             boost_duration_sec=_env_int("POLL_BOOST_DURATION_SEC", 300, 60, 600),
             park_finish_sec=_env_int("PARK_FINISH_SEC", 1800, 120, 3600),
