@@ -1,23 +1,23 @@
 {
-  "latestVersion": "6.4.9",
-  "latestVersionCode": 6004009,
+  "latestVersion": "6.4.10",
+  "latestVersionCode": 6004010,
   "requiresDockerRebuild": false,
-  "summary": "服务端全链路审核加固：修复 Uvicorn 反代 IP 绕过与共享隧道误锁、API_SECRET 轮换平滑自愈、超深休眠盲开起点接续与流式请求体防洪",
+  "summary": "服务端二轮深度审核加固：封堵 HF /_gradio 公网免密暴露、修复 Token 续期吞没 WAF 405、消除 PG 缓存回填竞态与退出 CSRF",
   "highlights": [
-    "修复 Uvicorn proxy_headers 架空防伪造 XFF 的隐患，支持多级内网反代从右向左提取真实客户端 IP 及本地隧道 60s 封顶防误锁，升级纯 ASGI 流式超大包秒断拦截",
-    "修复轮换 API_SECRET 后旧会话解密抛错导致全站 500 死锁的问题，现支持改密码后无缝查看历史行程与手机一键重绑覆盖",
-    "优化夜间超深休眠（15m±抖动）及自定义长休眠窗口下的刷卡盲开驻车起点接续，并修复 builtin_version_code 显示为 0 与守护端口兼容"
+    "封堵 HF ZeroGPU 模式下 /_gradio* 子挂载路径的公网免密访问（防止外部白刷 GPU 额度与上传口），关闭 Gradio 遥测并为 /api/auth/logout 补齐防跨站校验",
+    "修复 Token 续期遇到 WAF 405 时被异常吞没导致熔断漏触发或误报缺少手机号的问题，并释放连通性探针临时连接池",
+    "消除 PostgreSQL 并发读缓存旧值回写竞态，统一 chunked 流式超大包返回精准 HTTP 413 并优化深度休眠诊断日志配色"
   ],
   "files": {
-    "app.py": "56a959391846ff735c6215bc369a39238ea706a57c33c8ea21fccfd8074d241f",
+    "app.py": "5b5a9cfbed2694d3416d496a225b94abe6ec88c4baae23978b7d8882435fcd50",
     "bootstrap.py": "452b84b939d9614e61da61692e7ec27152c7809d939810d40794162632a60798",
-    "db.py": "4074e9d561f5a3fd801d05fa5584b629666cb4012448219abc6861cdc3b422eb",
+    "db.py": "e107767b6bc9125683823493fc6a30ac7b7566b4e01e18af11a7b8e015d9cedf",
     "guide.html": "1e850bfc2b17750a122c02c07aec5efdf39e26ffb72ec70a7a62cf9d6f2b4786",
-    "leap_client.py": "6ced5fe851cf3e98edc2197203148f6352f0e5c7f270ed50756adeaa609be954",
+    "leap_client.py": "5e9f54134b2e63b79e604e7cf9a666e473eedfb85c918649faefd17dc5fcba3c",
     "ota_updater.py": "4c4a105c4ddd71800a2ce6e61d129bad1f78bc20c4cea187c107cfc9f7dc5c34",
     "poller.py": "7d7be1fd03a5b36396bd131a1ed1a6bfbff407227ef6477a87040ec2292aa394",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "6231a65453cb2b7d7399138f8a03f79d692efd9994a7960af120a223a571f32d",
-    "web_ui.py": "88c1677f2ec7faf94e704bd5ba27e8fd2ebb61f4959ac0173351052bbc81f7e1"
+    "service.py": "a5c597cda57414a11beab6fb377e2b8b34144a20fa726ddc9d6a0c8e05a7d293",
+    "web_ui.py": "1382450d5c0fa22e06c5a89cf1c52cc0516fd6513d0dca1daf22154dc700db58"
   }
 }

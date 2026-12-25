@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from http.cookies import SimpleCookie
 import inspect
 import json
 import logging
@@ -21,6 +22,7 @@ import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 os.environ["GRADIO_SSR_MODE"] = "False"
+os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
 
 try:
     import spaces  # type: ignore
@@ -193,10 +195,29 @@ class _RequestBodyTooLargeError(Exception):
 
 
 class _SecurityAndBodyLimitMiddleware:
-    """纯 ASGI 流式请求体防洪上限 + 全站安全响应头中间件（兼容 Content-Length 与 chunked 分块流，超限瞬间中断读取零多余内存占用）。"""
+    """纯 ASGI 流式请求体防洪上限 + /_gradio 挂载口鉴权封堵 + 全站安全响应头中间件。"""
 
-    def __init__(self, app: Any):
+    def __init__(self, app: Any, service: Optional[TrackerService] = None):
         self.app = app
+        self.service = service
+
+    @staticmethod
+    def _extract_cookie_token(raw_cookie_hdr: str) -> str:
+        if not raw_cookie_hdr:
+            return ""
+        try:
+            jar = SimpleCookie()
+            jar.load(raw_cookie_hdr)
+            morsel = jar.get(WEB_AUTH_COOKIE_NAME)
+            if morsel is not None:
+                return morsel.value.strip()
+        except Exception:
+            pass
+        for part in raw_cookie_hdr.split(";"):
+            kv = part.strip().split("=", 1)
+            if len(kv) == 2 and kv[0].strip() == WEB_AUTH_COOKIE_NAME:
+                return kv[1].strip()
+        return ""
 
     async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http":
@@ -210,10 +231,18 @@ class _SecurityAndBodyLimitMiddleware:
             else MAX_DEFAULT_REQUEST_BODY_BYTES
         )
 
+        hdr_secret = ""
+        raw_cookie = ""
+        xff_hdr = ""
+        x_real_ip = ""
+
         for raw_k, raw_v in scope.get("headers") or ():
-            if raw_k.lower() == b"content-length":
+            kl = raw_k.lower()
+            if kl == b"content-length":
                 try:
                     cl_val = int(raw_v.decode("latin-1").strip())
+                    if cl_val < 0:
+                        raise ValueError("negative content-length")
                 except ValueError:
                     bad_resp = JSONResponse(
                         status_code=400,
@@ -230,23 +259,73 @@ class _SecurityAndBodyLimitMiddleware:
                     )
                     await too_large(scope, receive, send)
                     return
-                break
+            elif kl == b"x-tracker-secret":
+                hdr_secret = raw_v.decode("latin-1", errors="ignore").strip()
+            elif kl == b"cookie":
+                raw_cookie = raw_v.decode("latin-1", errors="ignore")
+            elif kl == b"x-forwarded-for":
+                xff_hdr = raw_v.decode("latin-1", errors="ignore")
+            elif kl == b"x-real-ip":
+                x_real_ip = raw_v.decode("latin-1", errors="ignore")
+
+        # 封堵 HF ZeroGPU /_gradio* 子挂载路径的公网免密暴露（防外部白刷 GPU 配额与 Gradio 默认上传口，仅豁免容器本机 127.0.0.1 内部探针）
+        if self.service is not None and (path == "/_gradio" or path.startswith("/_gradio/")):
+            client_tuple = scope.get("client")
+            peer_host = str(client_tuple[0]) if client_tuple else "unknown"
+            is_local_internal_probe = (not xff_hdr) and peer_host in ("127.0.0.1", "::1", "localhost")
+            if not is_local_internal_probe:
+                client_key = extract_client_ip(xff_hdr, peer_host, x_real_ip)
+                locked, retry_sec = self.service.rate_limiter.is_locked(client_key)
+                if locked:
+                    lim_resp = JSONResponse(
+                        status_code=429,
+                        content={"detail": f"Too many failed authentication attempts, retry after {retry_sec}s"},
+                        headers={**SECURITY_RESPONSE_HEADERS, "Retry-After": str(retry_sec)},
+                    )
+                    await lim_resp(scope, receive, send)
+                    return
+                cookie_tok = self._extract_cookie_token(raw_cookie)
+                authed_hdr = bool(hdr_secret) and self.service.check_secret(hdr_secret)
+                authed_ck = (not hdr_secret) and bool(cookie_tok) and self.service.check_web_session_token(cookie_tok)
+                if not (authed_hdr or authed_ck):
+                    now_locked, wait_sec = self.service.rate_limiter.record_failure(client_key)
+                    if now_locked:
+                        lim_resp = JSONResponse(
+                            status_code=429,
+                            content={"detail": f"Too many failed authentication attempts, retry after {wait_sec}s"},
+                            headers={**SECURITY_RESPONSE_HEADERS, "Retry-After": str(wait_sec)},
+                        )
+                        await lim_resp(scope, receive, send)
+                        return
+                    unauth_resp = JSONResponse(
+                        status_code=401,
+                        content={"detail": "Invalid or missing X-Tracker-Secret"},
+                        headers=SECURITY_RESPONSE_HEADERS,
+                    )
+                    await unauth_resp(scope, receive, send)
+                    return
+                self.service.rate_limiter.record_success(client_key)
 
         seen_bytes = 0
+        body_limit_exceeded = False
         response_started = False
 
         async def guarded_receive() -> Dict[str, Any]:
-            nonlocal seen_bytes
+            nonlocal seen_bytes, body_limit_exceeded
             msg = await receive()
             if msg.get("type") == "http.request":
                 chunk = msg.get("body") or b""
                 seen_bytes += len(chunk)
                 if seen_bytes > max_bytes:
+                    body_limit_exceeded = True
                     raise _RequestBodyTooLargeError(max_bytes)
             return msg
 
         async def guarded_send(msg: Dict[str, Any]) -> None:
             nonlocal response_started
+            if body_limit_exceeded:
+                # 抑制 FastAPI 内部捕获读取异常后生成的泛化 HTTP 400，交由外层统一返回精准 HTTP 413
+                return
             if msg.get("type") == "http.response.start":
                 response_started = True
                 hdrs = list(msg.get("headers") or [])
@@ -260,13 +339,15 @@ class _SecurityAndBodyLimitMiddleware:
         try:
             await self.app(scope, guarded_receive, guarded_send)
         except _RequestBodyTooLargeError:
-            if not response_started:
-                too_large = JSONResponse(
-                    status_code=413,
-                    content={"detail": f"请求体超出安全大小上限（最大允许 {max_bytes // 1024} KB）"},
-                    headers=SECURITY_RESPONSE_HEADERS,
-                )
-                await too_large(scope, receive, send)
+            pass
+
+        if body_limit_exceeded and not response_started:
+            too_large = JSONResponse(
+                status_code=413,
+                content={"detail": f"请求体超出安全大小上限（最大允许 {max_bytes // 1024} KB）"},
+                headers=SECURITY_RESPONSE_HEADERS,
+            )
+            await too_large(scope, receive, send)
 
 
 def build_fastapi_app(service: TrackerService) -> FastAPI:
@@ -278,7 +359,7 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
         openapi_url=None,
     )
     app.add_middleware(GZipMiddleware, minimum_size=500)
-    app.add_middleware(_SecurityAndBodyLimitMiddleware)
+    app.add_middleware(_SecurityAndBodyLimitMiddleware, service=service)
 
     def require_secret(
         request: Request,
@@ -341,6 +422,10 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
 
     @app.post("/api/auth/logout")
     def api_web_auth_logout(request: Request, response: Response) -> Dict[str, Any]:
+        web_csrf_ok = (request.headers.get("x-tracker-requested-with") or "").strip() == "LeapAutoWeb"
+        hdr_sec = (request.headers.get("x-tracker-secret") or "").strip()
+        if not (web_csrf_ok or (hdr_sec and service.check_secret(hdr_sec))):
+            raise HTTPException(status_code=403, detail="Missing X-Tracker-Requested-With header")
         response.headers.append(
             "set-cookie",
             _build_web_auth_set_cookie("", remember=False, is_https=_is_https_request(request)),
@@ -637,6 +722,8 @@ def create_runtime() -> Tuple[FastAPI, BackgroundTrackPoller]:
                 hidden_gpu_out = gr.Textbox(visible=False)
                 hidden_gpu_btn.click(_zerogpu_noop, inputs=[], outputs=[hidden_gpu_out])
             mounted_app = gr.mount_gradio_app(fastapi_app, gpu_shim, path="/_gradio", ssr_mode=False)
+            if mounted_app is not fastapi_app:
+                mounted_app.add_middleware(_SecurityAndBodyLimitMiddleware, service=service)
             mounted_app.state.tracker_service = service
         except Exception:
             mounted_app = fastapi_app

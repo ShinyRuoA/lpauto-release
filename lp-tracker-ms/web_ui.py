@@ -4497,7 +4497,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       for (let i = logs.length - 1; i >= 0; i--) {
         const it = logs[i];
         const gapTxt = it.gap_prev_sec != null ? (Math.round(it.gap_prev_sec) + "s") : "--";
-        const gapStyle = (it.gap_prev_sec != null && it.gap_prev_sec > 240) ? ' style="color:#fbbf24;font-weight:700;"' : '';
+        const gapStyle = (it.action !== "parked_idle" && it.gap_prev_sec != null && it.gap_prev_sec > 240) ? ' style="color:#fbbf24;font-weight:700;"' : '';
         const lagTxt = it.sts_lag_sec != null ? ((it.sts_lag_sec >= 0 ? "+" : "") + Math.round(it.sts_lag_sec) + "s") : "--";
         const tagCls = classifyDiagTagClass(it.action, it.reason_code);
         const gTxt = it.gear || "-";

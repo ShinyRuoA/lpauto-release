@@ -1504,11 +1504,36 @@ class LeapClient:
 
     def refresh_access_token_with_fallback(self) -> None:
         prev_token = self.session.new_auth.access_token if self.session.new_auth else None
+        gw_err: Optional[Exception] = None
         try:
             self.refresh_gateway_token()
             return
-        except Exception:
-            pass
+        except LeapApiError as exc:
+            gw_err = exc
+            err_low = str(exc).lower()
+            if exc.http_status == 405 or (exc.http_status == 403 and ("aliyun_waf" in err_low or "waf" in err_low)):
+                raise
+        except Exception as exc:
+            gw_err = exc
+
+        if not self.session.old_auth:
+            if gw_err is not None:
+                raise gw_err
+        if not self.session.phone:
+            # 无手机号时无法调用 getnewtoken，仅当旧 token 仍有效时尝试直接换票；失败则原样上抛网关续期的真实异常
+            try:
+                self.exchange_new_gateway()
+                if self.session.new_auth and self.session.new_auth.access_token != prev_token:
+                    return
+            except LeapApiError as ex_err:
+                ex_low = str(ex_err).lower()
+                if ex_err.http_status == 405 or (ex_err.http_status == 403 and ("aliyun_waf" in ex_low or "waf" in ex_low)):
+                    raise
+            except Exception:
+                pass
+            if gw_err is not None:
+                raise gw_err
+
         self.refresh_old_token()
         if not self.session.new_auth or self.session.new_auth.access_token == prev_token:
             self.exchange_new_gateway()
@@ -1693,47 +1718,55 @@ class LeapClient:
                 access_token_expires_at=9_999_999_999_999,
             ),
         )
+        owns_session = http_session is None
         probe_client = cls(session=dummy_session, http_session=http_session, timeout_sec=timeout_sec)
         target_url = f"{DRIVING_RECORD_HOST}/app/app-signal-service/signal/info/query"
         hdrs = probe_client.new_gateway_headers({"vin": placeholder_vin}, need_login=True)
         hdrs["Content-Type"] = "application/json; charset=UTF-8"
         body = json.dumps({"vin": placeholder_vin}, separators=(",", ":")).encode("utf-8")
         try:
-            resp = probe_client.http.request(
-                method="POST",
-                url=target_url,
-                headers=hdrs,
-                data=body,
-                timeout=timeout_sec,
-            )
-        except requests.RequestException as exc:
-            return {
-                "ok": False,
-                "http_status": 0,
-                "waf_blocked": False,
-                "reached_backend_json": False,
-                "diag": f"network_error:{type(exc).__name__}",
-            }
-        diag = cls._classify_non_2xx_response(target_url, resp)
-        waf_blocked = resp.status_code == 405 or "aliyun_waf" in diag
-        reached_backend_json = False
-        backend_code = ""
-        if 200 <= resp.status_code < 300:
             try:
-                parsed = resp.json()
-                if isinstance(parsed, dict) and ("code" in parsed or "result" in parsed):
-                    reached_backend_json = True
-                    backend_code = str(parsed.get("code") if parsed.get("code") is not None else parsed.get("result"))[:24]
-            except ValueError:
-                pass
-        return {
-            "ok": reached_backend_json and not waf_blocked,
-            "http_status": resp.status_code,
-            "waf_blocked": waf_blocked,
-            "reached_backend_json": reached_backend_json,
-            "backend_code": backend_code,
-            "diag": diag,
-        }
+                resp = probe_client.http.request(
+                    method="POST",
+                    url=target_url,
+                    headers=hdrs,
+                    data=body,
+                    timeout=timeout_sec,
+                )
+            except requests.RequestException as exc:
+                return {
+                    "ok": False,
+                    "http_status": 0,
+                    "waf_blocked": False,
+                    "reached_backend_json": False,
+                    "diag": f"network_error:{type(exc).__name__}",
+                }
+            diag = cls._classify_non_2xx_response(target_url, resp)
+            waf_blocked = resp.status_code == 405 or "aliyun_waf" in diag
+            reached_backend_json = False
+            backend_code = ""
+            if 200 <= resp.status_code < 300:
+                try:
+                    parsed = resp.json()
+                    if isinstance(parsed, dict) and ("code" in parsed or "result" in parsed):
+                        reached_backend_json = True
+                        backend_code = str(parsed.get("code") if parsed.get("code") is not None else parsed.get("result"))[:24]
+                except ValueError:
+                    pass
+            return {
+                "ok": reached_backend_json and not waf_blocked,
+                "http_status": resp.status_code,
+                "waf_blocked": waf_blocked,
+                "reached_backend_json": reached_backend_json,
+                "backend_code": backend_code,
+                "diag": diag,
+            }
+        finally:
+            if owns_session:
+                try:
+                    probe_client.http.close()
+                except Exception:
+                    pass
 
     def query_energy_composition(
         self,

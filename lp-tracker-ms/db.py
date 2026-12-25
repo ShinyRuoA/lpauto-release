@@ -553,7 +553,9 @@ class TrackerDatabase:
         # 热路径写穿透缓存：停车休眠期间（>90% 时间）实现 0 数据库连接，确保 Neon 5 分钟无访问自动休眠省额度
         self._session_cache_loaded: bool = False
         self._session_cache_dict: Optional[Dict[str, Any]] = None
+        self._session_cache_gen: int = 0
         self._meta_cache: Dict[str, str] = {}
+        self._meta_cache_gen: Dict[str, int] = {}
         self._active_trip_by_vin: Dict[str, Optional[Dict[str, Any]]] = {}
         self._last_point_by_trip_id: Dict[int, Optional[Dict[str, Any]]] = {}
         self._profile_cap_by_vin: Dict[str, Optional[float]] = {}
@@ -973,6 +975,7 @@ class TrackerDatabase:
 
         self._run_with_retry(_exec)
         with self._lock:
+            self._session_cache_gen += 1
             self._session_cache_dict = dict(session_dict)
             self._session_cache_loaded = True
 
@@ -980,6 +983,7 @@ class TrackerDatabase:
         with self._lock:
             if self._session_cache_loaded:
                 return LeapSession.from_dict(dict(self._session_cache_dict)) if self._session_cache_dict else None
+            gen_before = self._session_cache_gen
 
         def _exec(conn: Any) -> Optional[str]:
             cur = conn.cursor()
@@ -999,9 +1003,10 @@ class TrackerDatabase:
                 # 更换 API_SECRET 后旧密文无法用新密钥解密：平滑降级为待重新同步凭据状态，避免全站接口报 500 死锁
                 decoded = None
         with self._lock:
-            self._session_cache_dict = dict(decoded) if decoded else None
-            self._session_cache_loaded = True
-            return LeapSession.from_dict(dict(decoded)) if decoded else None
+            if self._session_cache_gen == gen_before and not self._session_cache_loaded:
+                self._session_cache_dict = dict(decoded) if decoded else None
+                self._session_cache_loaded = True
+            return LeapSession.from_dict(dict(self._session_cache_dict)) if self._session_cache_dict else None
 
     def clear_session(self) -> None:
         def _exec(conn: Any) -> None:
@@ -1011,6 +1016,7 @@ class TrackerDatabase:
 
         self._run_with_retry(_exec)
         with self._lock:
+            self._session_cache_gen += 1
             self._session_cache_dict = None
             self._session_cache_loaded = True
 
@@ -1068,6 +1074,7 @@ class TrackerDatabase:
         with self._write_lock:
             self._run_with_retry(_exec)
         with self._lock:
+            self._session_cache_gen += 1
             self._session_cache_dict = dict(clean_dict)
             self._session_cache_loaded = True
         return True
@@ -1096,12 +1103,14 @@ class TrackerDatabase:
 
         self._run_with_retry(_exec)
         with self._lock:
+            self._meta_cache_gen[key] = self._meta_cache_gen.get(key, 0) + 1
             self._meta_cache[key] = str_val
 
     def get_meta(self, key: str, default: str = "") -> str:
         with self._lock:
             if key in self._meta_cache:
                 return self._meta_cache[key]
+            gen_before = self._meta_cache_gen.get(key, 0)
 
         def _exec(conn: Any) -> Optional[str]:
             cur = conn.cursor()
@@ -1113,8 +1122,9 @@ class TrackerDatabase:
         found = self._run_with_retry(_exec)
         resolved = found if found is not None else default
         with self._lock:
-            self._meta_cache[key] = resolved
-        return resolved
+            if self._meta_cache_gen.get(key, 0) == gen_before and key not in self._meta_cache:
+                self._meta_cache[key] = resolved
+            return self._meta_cache[key]
 
     # ------------------------------------------------------------ 行程与轨迹点（含热状态缓存）
 
