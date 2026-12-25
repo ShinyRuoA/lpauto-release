@@ -2,8 +2,8 @@
   "versionName": "6.4.5",
   "versionCode": 6004005,
   "tagName": "v6.4.5",
-  "publishedAt": "2026-12-25T03:56:40Z",
+  "publishedAt": "2026-12-25T04:15:50Z",
   "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.4.5/-6.4.5.apk",
-  "sha256": "8f900e9a00b586de52e7dc1cf0137c053f41dbf13c34c3fdbe57ee60446bfb69",
+  "sha256": "c9ce92d1d3548c53b4d4e039b31560655e7563077a8392333e9e28495fb15c95",
   "updateDescription": "1. 大幅提速动态轨迹云端数据同步：服务端启用 GZip 压缩与统计热缓存，App 行驶页改为单次聚合拉取首屏并支持最近 15 趟轨迹批量静默预缓存（点开回放 0ms 本机秒播）\n2. 精简动态轨迹服务配置为单一「保存」主按钮：一键闭环完成服务器连通检测、机房 WAF 405 预检、智能按需同步凭据（自动保护已绑副号不被误覆盖）及实车采样验收\n3. 轨迹采集服务端同步升级至 v6.4.5：Web 运维管理面板新增动态调节采集频率与夜间静默时段（内置四重防封硬性安全红线，低于安全下限前后端硬拦截禁止保存）\n4. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
 }
