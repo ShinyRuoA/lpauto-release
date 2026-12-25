@@ -19,7 +19,7 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ shturl.cc/ap }}
+          username: ${{ shturl.cc/bS }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push
@@ -29,4 +29,4 @@ jobs:
           file: ./lp-tracker-ms/Dockerfile
           push: true
           platforms: linux/amd64
-          tags: ghcr.io/ShinyRuoA/lp-tracker:latest
+          tags: ghcr.io/shinyruoa/lp-tracker:latest
