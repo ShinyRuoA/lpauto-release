@@ -4,7 +4,8 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <meta name="x-leapauto-guide" content="leapauto-guide-v1" />
-<title>离谱汽车 · 魔搭创空间国内极速轨迹服务 0 元部署教程</title>
+<meta name="x-leapauto-guide-rev" content="2" />
+<title>离谱汽车 · 动态轨迹通用私有部署教程（自建服务器 / NAS / 容器云全兼容）</title>
 <style>
   :root {
     --bg-page: #121417;
@@ -80,14 +81,13 @@
     display: flex; flex-direction: column; gap: 12px;
   }
 
-  /* 顶部一键复制电脑端部署速查包 */
   .pack-banner {
     background: var(--surface-card); border: 1px solid var(--border-glass);
     border-radius: 15px; padding: 13px 14px;
     display: flex; flex-direction: column; gap: 10px;
   }
   .pack-title { font-size: 13.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
-  .pack-sub { font-size: 12px; color: var(--text-secondary); line-height: 1.48; }
+  .pack-sub { font-size: 12px; color: var(--text-secondary); line-height: 1.5; }
   .primary-action-btn {
     width: 100%; min-height: 38px; padding: 8px 14px; border: none; border-radius: 10px;
     background: var(--btn-primary-bg); color: var(--btn-primary-fg);
@@ -95,7 +95,6 @@
   }
   .primary-action-btn:active { opacity: 0.82; }
 
-  /* 三栏分段导航（纯国内版：图文步骤 / AI 自动代配 / 常见排错） */
   .guide-tabs {
     position: sticky; top: 0; z-index: 40;
     background: var(--surface-elevated); border: 1px solid var(--border-glass);
@@ -109,10 +108,22 @@
   }
   .g-tab.active { background: var(--btn-primary-bg); color: var(--btn-primary-fg); }
 
+  .route-switch {
+    background: var(--surface-card); border: 1px solid var(--border-glass);
+    border-radius: 11px; padding: 3px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+  }
+  .r-btn {
+    min-height: 33px; border: none; border-radius: 8px; background: transparent;
+    color: var(--text-secondary); font-size: 11.6px; font-weight: 600; cursor: pointer; padding: 4px 6px;
+  }
+  .r-btn.active { background: var(--status-good-soft); color: var(--status-good); font-weight: 700; }
+  .route-box { display: none; flex-direction: column; gap: 12px; }
+  .route-box.active { display: flex; }
+
   .tab-pane { display: none; flex-direction: column; gap: 12px; }
   .tab-pane.active { display: flex; }
 
-  /* 步骤闯关卡片 */
   .step-card {
     background: var(--surface-card); border: 1px solid var(--border-glass);
     border-radius: 15px; padding: 14px 15px;
@@ -162,7 +173,6 @@
     border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.52; color: var(--text-primary);
   }
 
-  /* 0 图片体积纯 CSS 1:1 网页控件防错还原图 */
   .ui-mockup {
     background: #0d1015; color: #e6edf3;
     border: 1px solid rgba(255,255,255,0.14); border-radius: 12px;
@@ -194,7 +204,6 @@
     border-radius: 9px; padding: 10px; max-height: 290px; overflow-y: auto;
   }
 
-  /* 常见排错手风琴 */
   .faq-item {
     background: var(--surface-card); border: 1px solid var(--border-glass);
     border-radius: 13px; overflow: hidden;
@@ -227,236 +236,298 @@
   <div class="web-header-inner">
     <div class="web-title">
       <span class="dot-live"></span>
-      <span>离谱汽车 · 魔搭国内极速轨迹 0 元部署教程</span>
+      <span>离谱汽车 · 动态轨迹通用私有部署教程</span>
     </div>
     <button id="themeBtn" class="theme-btn" type="button">切换深/浅色</button>
   </div>
 </header>
 
 <main class="container">
-  <!-- 置顶：一键复制电脑端部署速查包 -->
+  <!-- 置顶：一条万能部署公式 + 避坑提醒 + 一键复制速查包 -->
   <section class="pack-banner">
     <div>
-      <div class="pack-title">📋 手机看教程 · 电脑 5 分钟极速部署</div>
+      <div class="pack-title">📋 全平台通用标准服务 · App 仅需两框接入</div>
       <div class="pack-sub">
-        <b>魔搭（ModelScope，简称 MS）</b>是本应用官方推荐配置动态轨迹的首选服务平台——国内极速直连免魔法、0 费用、免注册任何外部云数据库！点击下方按钮一键复制全部直达网址与核心避坑参数，粘贴到电脑微信「文件传输助手」照着点即可：
+        采集服务端是标准 Docker / Python 3.10+ 服务（默认监听 <code>7860</code> 端口），<b>不绑定任何平台</b>，按一条万能规律即可在任意环境运行：
+        <br/>• <b>有本地持久化磁盘</b>（自有云服务器 VPS / 家庭 NAS / 软路由 / 常开电脑）：自动使用本地 SQLite，<b>只需配 1 个环境变量 <code>API_SECRET</code></b>；
+        <br/>• <b>无本地磁盘的容器云平台</b>（Hugging Face / Render / Koyeb / Zeabur / ClawCloud 等）：多配 1 个外部 PostgreSQL 连接串 <code>DATABASE_URL=postgresql://...</code>（如免费 Neon / Supabase / 自建 PG）。
       </div>
     </div>
-    <button class="primary-action-btn" type="button" onclick="copyPcCheatSheet()">一键复制「电脑端部署速查包」发微信</button>
+    <div class="warn-box">
+      ⚠️ <b>机房 WAF 避坑提醒</b>：零跑官方网关目前已对阿里云（含<b>魔搭创空间 ModelScope</b>、阿里云 ECS）等部分机房 IP 段启用阿里云盾 WAF 拦截（采集会报 <code>HTTP 405 (query)</code>）。<b>请勿在魔搭直接部署</b>；若您的自有云服务器恰好处于受限机房，也可通过环境变量 <code>LEAP_PROXY_URL</code> 指定代理出口。
+    </div>
+    <button class="primary-action-btn" type="button" onclick="copyPcCheatSheet()">一键复制「电脑端通用部署速查包」发微信</button>
   </section>
 
-  <!-- 三栏导航（纯国内版） -->
+  <!-- 三栏导航 -->
   <nav class="guide-tabs" id="gTabs">
     <button class="g-tab active" data-pane="paneSteps" type="button">🚀 图文步骤</button>
-    <button class="g-tab" data-pane="paneAi" type="button">🤖 AI 自动代配</button>
+    <button class="g-tab" data-pane="paneAi" type="button">🤖 AI 辅助/代配</button>
     <button class="g-tab" data-pane="paneFaq" type="button">🩺 常见排错</button>
   </nav>
 
-  <!-- ==================== Tab 1：魔搭创空间 + UptimeRobot 手把手 5 步闯关 ==================== -->
+  <!-- ==================== Tab 1：通用服务器/NAS 与 免服务器容器云 双路线步骤 ==================== -->
   <section id="paneSteps" class="tab-pane active">
-    <article class="step-card">
-      <div class="step-head">
-        <span class="step-badge">STEP 1</span>
-        <span class="step-title">下载 lp-tracker-ms 部署包 & 魔搭实名</span>
-      </div>
-      <div class="step-p">
-        1. 电脑浏览器打开下方官方发布仓，点击右上角绿色按钮 <b>&lt;&gt; Code → Download ZIP</b> 下载解压，打开里面的 <b>lp-tracker-ms</b> 文件夹（<code>ms</code> 即魔搭 <code>ModelScope</code> 的简称，确认含以下 14 个部署文件；自 v6.3.3 起部署后支持每 30 分钟自动巡检 GitHub 无感热更新）：
-      </div>
-      <div class="copy-line">
-        <code>https://github.com/stephenwang1011/lpauto-release</code>
-        <button class="copy-tag" type="button" onclick="copyTxt('https://github.com/stephenwang1011/lpauto-release')">复制网址</button>
-      </div>
-      <div class="file-chips">
-        <span class="f-chip">Dockerfile</span><span class="f-chip">ms_deploy.json</span><span class="f-chip">README.md</span>
-        <span class="f-chip">requirements.txt</span><span class="f-chip">tracker-version.json</span><span class="f-chip">bootstrap.py</span><span class="f-chip">ota_updater.py</span><span class="f-chip">app.py</span><span class="f-chip">web_ui.py</span><span class="f-chip">guide.html</span>
-        <span class="f-chip">db.py</span><span class="f-chip">leap_client.py</span><span class="f-chip">poller.py</span><span class="f-chip">service.py</span>
-      </div>
-      <div class="step-p">
-        2. 注册登录 <a href="https://www.modelscope.cn" target="_blank" rel="noopener">魔搭社区 modelscope.cn</a>，进入「个人中心 → 账号设置」完成<b>绑定阿里云账号与实名认证</b>（魔搭官方规定 Docker 创空间仅向实名用户免费开放，全程 0 费用、无需绑信用卡，授权页请勾选全部授权项）。
-      </div>
-      <div class="warn-box">
-        ⚠️ <b>防扣费唯一铁律</b>：创建时云资源<b>只选标注免费的 CPU 基础档（如 2vCPU · 免费按需分配）</b>，切勿勾选任何按小时计费的付费 GPU / PAI-EAS 升级机型！
-      </div>
-    </article>
+    <div class="route-switch" id="routeSwitch">
+      <button class="r-btn active" data-route="routeNas" type="button">🖥️ 自建服务器 / NAS / 裸机</button>
+      <button class="r-btn" data-route="routeHf" type="button">☁️ 免服务器容器云 (HF 等)</button>
+    </div>
 
-    <article class="step-card">
-      <div class="step-head">
-        <span class="step-badge">STEP 2</span>
-        <span class="step-title">一键上传文件夹 & 配置唯一密码 API_SECRET</span>
-      </div>
-      <div class="step-p">
-        1. 电脑打开魔搭<b>「快速创建并部署」</b>直达页，填写英文名称（如 <code>lp-tracker</code>），上传解压出的 <b>lp-tracker-ms</b> 文件夹（平台会自动识别 <code>ms_deploy.json</code> 配好 Docker 模式与 <code>7860</code> 端口；若走常规「空间文件 → 上传文件」，请点进文件夹把里面 14 个文件传到根目录，<b>确保创空间根目录直接看到 Dockerfile 与 app.py，不要多套一层子目录</b>）：
-      </div>
-      <div class="copy-line">
-        <code>https://www.modelscope.cn/studios/create?template=quick</code>
-        <button class="copy-tag" type="button" onclick="copyTxt('https://www.modelscope.cn/studios/create?template=quick')">复制网址</button>
-      </div>
-      <div class="ui-mockup">
-        <div class="ui-mock-cap"><span>魔搭后台三处必核对项</span><span>免配外部数据库</span></div>
-        <div class="ur-field" style="border-color:#00c853;">
-          ① 部署框架（若走手动传文件 → 下一步部署设置）：<b style="color:#4ade80;">✓ 必选 Docker</b>（切勿选默认 Gradio / Static）
+    <!-- 路线 1：通用 Linux 云服务器 / 家庭 NAS / 软路由 / Python 裸机 -->
+    <div id="routeNas" class="route-box active">
+      <article class="step-card">
+        <div class="step-head">
+          <span class="step-badge">STEP 1</span>
+          <span class="step-title">获取通用部署包（x86_64 / ARM64 全兼容）</span>
         </div>
-        <div class="ur-field" style="border-color:#00c853;">
-          ② 可见性：<b style="color:#4ade80;">✓ 体验公开、代码仓库不可见</b>（或公开；切勿选完全私有）
+        <div class="step-p">
+          在你的云服务器（VPS）、家庭 NAS、软路由或常开电脑上，从官方发布仓下载 ZIP 解压（或 <code>git clone</code>），进入 <b>lp-tracker-ms</b> 目录（内置标准 <code>Dockerfile.universal</code>、一键 <code>docker-compose.yml</code> 与每 30 分钟自动热更新守护进程）：
         </div>
-        <div class="ur-field">
-          ③ 设置 → 密文变量（Secrets）：<b style="color:#4ade80;">API_SECRET</b> = <span style="color:#9aa2af;">自定义12位以上强密码（勿填明文变量）</span>
+        <div class="copy-line">
+          <code>git clone --depth=1 https://github.com/stephenwang1011/lpauto-release.git &amp;&amp; cd lpauto-release/lp-tracker-ms</code>
+          <button class="copy-tag" type="button" onclick="copyTxt('git clone --depth=1 https://github.com/stephenwang1011/lpauto-release.git && cd lpauto-release/lp-tracker-ms')">复制命令</button>
         </div>
-      </div>
-      <div class="step-p">
-        2. 保存 <b>API_SECRET</b> 后，点击设置页右侧的 <b>「上线」或「重启创空间」</b>（首次构建约 1 ~ 3 分钟；<i>注：尚未配密码前首次自动启动若暂显「运行错误」属正常保护，配好密码重启即变绿灯「运行中」</i>；程序自动挂载魔搭自带的 <code>/mnt/workspace/leapauto-tracker.db</code> 持久盘 SQLite，<b>无需配置 DATABASE_URL</b>）。
-      </div>
-      <div class="good-box">
-        🔒 <b>为什么体验公开也绝对安全？</b> 选「体验公开、代码不可见」时外人连文件列表都看不到；<code>API_SECRET</code> 保存在平台密文变量中，零跑会话经 Fernet (AES) 强加密落在非 Git 持久盘中，所有接口与 Web 网页看板均带密码门禁 + 连续错 5 次封锁 IP 防爆破，且全套脚本仅执行只读车况查询、不含任何控车指令。
-      </div>
-    </article>
+        <div class="file-chips">
+          <span class="f-chip">docker-compose.yml</span><span class="f-chip">Dockerfile.universal</span>
+          <span class="f-chip">bootstrap.py</span><span class="f-chip">ota_updater.py</span><span class="f-chip">app.py</span>
+          <span class="f-chip">web_ui.py</span><span class="f-chip">db.py</span><span class="f-chip">leap_client.py</span>
+          <span class="f-chip">poller.py</span><span class="f-chip">service.py</span>
+        </div>
+      </article>
 
-    <article class="step-card">
-      <div class="step-head">
-        <span class="step-badge">STEP 3</span>
-        <span class="step-title">点击右上角 ↗ 提取 .ms.show 直连域名</span>
-      </div>
-      <div class="step-p">
-        创空间顶部状态变为绿色 <b>运行中（Running）</b> 后，在「空间内容」展示框<b>右上角点击 ↗ 独立窗口打开</b>图标，复制新标签页地址栏里的 <code>.ms.show</code> 根域名：
-      </div>
-      <div class="ui-mockup">
-        <div class="ur-wrong">❌ 切勿填外层网页地址：https://www.modelscope.cn/studios/用户名/lp-tracker</div>
-        <div class="ur-right">✅ 正确直连运行域名：https://你的前缀-lp-tracker.ms.show</div>
-      </div>
-      <div class="step-p">
-        <i>小贴士：直接在这个新窗口输入你的 <code>API_SECRET</code> 还能在电脑大屏查看全部行程高清地图与 60FPS 轨迹回放！</i>
-      </div>
-    </article>
+      <article class="step-card">
+        <div class="step-head">
+          <span class="step-badge">STEP 2</span>
+          <span class="step-title">任选一种方式一键启动（自动持久化 SQLite）</span>
+        </div>
+        <div class="step-p">
+          • <b>方式 A：通用 Docker Compose（Linux 云服务器 / 软路由 / Windows / Mac 推荐）</b>：
+        </div>
+        <div class="copy-line">
+          <code>API_SECRET=你的16位自定义强密码 docker compose up -d --build</code>
+          <button class="copy-tag" type="button" onclick="copyTxt('API_SECRET=ChangeMe12345678 docker compose up -d --build')">复制命令</button>
+        </div>
+        <div class="step-p">
+          • <b>方式 B：NAS 图形界面（飞牛 fnOS / 群晖 / 极空间 / 威联通 / 1Panel / 宝塔）</b>：<br/>
+          打开 Docker → <b>Compose / 项目 → 新增项目</b>，路径选 <code>lp-tracker-ms</code> 目录，将环境变量 <code>API_SECRET</code> 改为 12 位以上强密码，启动即可（数据库默认保存在同级 <code>./data/leapauto-tracker.db</code>）。<br/>
+          • <b>方式 C：无 Docker 环境纯 Python 3.10+ 裸机直接运行</b>：
+        </div>
+        <div class="copy-line">
+          <code>pip install -r requirements.txt &amp;&amp; API_SECRET=你的16位强密码 python -u bootstrap.py --entry app.py</code>
+          <button class="copy-tag" type="button" onclick="copyTxt('pip install -r requirements.txt && API_SECRET=ChangeMe12345678 python -u bootstrap.py --entry app.py')">复制命令</button>
+        </div>
+      </article>
 
-    <article class="step-card">
-      <div class="step-head">
-        <span class="step-badge">STEP 4</span>
-        <span class="step-title">配置免费 UptimeRobot 每 5 分钟防休眠保活</span>
-      </div>
-      <div class="step-p">
-        魔搭免费 CPU 空闲约半小时无访问会自动休眠。电脑打开免费免绑卡的 <a href="https://uptimerobot.com" target="_blank" rel="noopener">uptimerobot.com</a> 注册登录 → 点左侧 <b>Monitoring</b> → 右上角 <b>+ New</b>，严格按下图改好两处易错项：
-      </div>
-      <div class="copy-line">
-        <code>https://uptimerobot.com</code>
-        <button class="copy-tag" type="button" onclick="copyTxt('https://uptimerobot.com')">复制网址</button>
-      </div>
-      <div class="copy-line">
-        <code>leapauto-tracker</code>
-        <button class="copy-tag" type="button" onclick="copyTxt('leapauto-tracker')">复制检测关键词</button>
-      </div>
-      <div class="ui-mockup">
-        <div class="ui-mock-cap"><span>2026 新版 UptimeRobot 1:1 防错对照图</span><span>Monitor interval: 5m</span></div>
-        <div style="font-size:11px;color:#fbbf24;">① 点击页面最顶部默认的 HTTP 大框，切换为第 2 项（防 HEAD 请求报 403）：</div>
-        <div class="ur-dropdown-mock"><span>🌐 Keyword monitoring（关键字监控）</span><span>▾</span></div>
-        <div style="font-size:11px;color:#9aa2af;">URL to monitor（在你的 .ms.show 域名末尾加上 /health）：</div>
-        <div class="ur-field">https://你的前缀-lp-tracker.ms.show<b style="color:#4ade80;">/health</b></div>
-        <div style="font-size:11px;color:#fbbf24;">② Keyword 右侧条件框默认是反的（exists），必改成 does not exist：</div>
-        <div class="ur-row-2col">
-          <div class="ur-field" style="display:flex;align-items:center;">leapauto-tracker</div>
-          <div>
-            <div class="ur-wrong">❌ Start incident when keyword exists</div>
-            <div class="ur-right">✅ Start incident when keyword does not exist ▾</div>
+      <article class="step-card">
+        <div class="step-head">
+          <span class="step-badge">STEP 3</span>
+          <span class="step-title">配置访问地址（公网 HTTPS 反代 / 异地组网 / 局域网）</span>
+        </div>
+        <div class="step-p">
+          按服务器所在网络环境，任选一种地址填入手机 App「设置 → 动态轨迹服务配置」的<b>「轨迹服务地址」</b>：
+        </div>
+        <div class="ui-mockup">
+          <div class="ui-mock-cap"><span>四种通用接入方式（App 均原生兼容）</span><span>容器默认监听 7860</span></div>
+          <div class="ur-field" style="border-color:#00c853;">
+            ① <b>公网云服务器（VPS）或自有域名（公网强制 HTTPS）</b>：<br/>
+            用 Caddy（2 行配置 <code>track.你的域名.com { reverse_proxy 127.0.0.1:7860 }</code> 自动签发证书）、Nginx、1Panel、宝塔、Lucky 或 Cloudflare Tunnel 反代 <code>7860</code> 端口，App 填：<br/>
+            <span style="color:#4ade80;">https://track.你的域名.com</span>（支持自定义端口与子路径如 <code>https://域名:8443/tracker</code>）
+          </div>
+          <div class="ur-field" style="border-color:#00c853;">
+            ② <b>Tailscale / ZeroTier 异地组网（家庭 NAS / 无公网 IP 服务器强烈推荐）</b>：<br/>
+            服务器与手机装免费 Tailscale 登录同账号，免域名免配证书，户外 5G 全天候加密直连：<br/>
+            <span style="color:#4ade80;">http://100.x.y.z:7860</span>
+          </div>
+          <div class="ur-field">
+            ③ <b>家庭 Wi-Fi 局域网直连（零额外配置）</b>：<br/>
+            <span style="color:#9aa2af;">http://192.168.x.x:7860</span>（外出开车时服务器照常 24h 采集，回家连 Wi-Fi 秒同步全部行程）
           </div>
         </div>
-      </div>
-      <div class="step-p">
-        确认底部 <b>Monitor interval</b> 为 <b>5m（5 分钟）</b>，点击 <b>Create monitor</b>，几秒后变为绿灯 <b>Up</b> 即实现 24 小时永不休眠！
-      </div>
-    </article>
+        <div class="step-p">
+          第二框填入 <code>API_SECRET</code> → 先点 <b>「保存测试」</b> → 再点 <b>「同步凭据」</b> 即完成全部配置！
+        </div>
+      </article>
+    </div>
 
-    <article class="step-card">
-      <div class="step-head">
-        <span class="step-badge">STEP 5</span>
-        <span class="step-title">回到 App 填入配置 & 副账号永不顶号技巧</span>
-      </div>
-      <div class="step-p">
-        1. 返回 App「设置 → 动态轨迹服务配置」，仅需填写以下 2 项：<br/>
-        • <b>魔搭 / 自建服务地址 (HTTPS)</b>：填 <code>https://你的前缀-lp-tracker.ms.show</code><br/>
-        • <b>管理密码 (API_SECRET)</b>：填第 2 步设的密码<br/>
-        2. 先点 <b>「保存测试」</b> 显示连接成功，再点 <b>「同步凭据」</b> 即可开始 24 小时自动采集！
-      </div>
-      <div class="good-box">
-        💡 <b>强烈推荐「家庭共享副账号」永不互踢法</b>：在零跑官方 App 用家人手机号开通共享副账号 → 在离谱汽车 App 临时登录该副账号点一次「同步凭据」喂给云端 → 退出并重新登回你的车主主账号（退出账号不会清空轨迹服务配置！主号日常控车+看充电记录，云端用副号后台采轨迹，彻底解耦永不顶号）。家人的手机只需点「分享凭证 → 微信复制打开 App」即可零手输共享轨迹！
-      </div>
-    </article>
+    <!-- 路线 2：免服务器容器云平台（Hugging Face / Render / Koyeb / Zeabur 等 + Neon PG） -->
+    <div id="routeHf" class="route-box">
+      <article class="step-card">
+        <div class="step-head">
+          <span class="step-badge">CLOUD 1</span>
+          <span class="step-title">申请免费云端 PostgreSQL 数据库（如 Neon / Supabase）</span>
+        </div>
+        <div class="step-p">
+          免费容器云（Hugging Face Spaces / Render / Koyeb / Zeabur 等）重启会重置容器内临时磁盘，只需接一个免费外部 PostgreSQL 数据库即可永久保存数据：<br/>
+          1. 打开 <code>https://neon.tech</code>（支持 GitHub 一键登录，免费 512 MB 免绑卡，够存数年行程）新建 Project；<br/>
+          2. 点击 <b>Connect</b>（勾选 Pooled connection），复制 <code>postgresql://...</code> 连接串备用。
+        </div>
+        <div class="copy-line">
+          <code>https://neon.tech</code>
+          <button class="copy-tag" type="button" onclick="copyTxt('https://neon.tech')">复制网址</button>
+        </div>
+      </article>
+
+      <article class="step-card">
+        <div class="step-head">
+          <span class="step-badge">CLOUD 2</span>
+          <span class="step-title">部署到任意 Docker 容器云（以 Hugging Face 0元为例）</span>
+        </div>
+        <div class="step-p">
+          <b>通用规则</b>：在 <b>Render / Koyeb / Zeabur / ClawCloud / Hugging Face</b> 等任何支持 Docker 的云平台，只需使用目录内的 <code>Dockerfile.universal</code>（重命名为 <code>Dockerfile</code>），暴露 <code>7860</code> 端口，并设置 <code>API_SECRET</code> 与 <code>DATABASE_URL</code> 两个环境变量即可！<br/>
+          以下以免绑卡、免费 2vCPU/16GB 的 <b>Hugging Face Spaces</b> 为例：
+        </div>
+        <div class="copy-line">
+          <code>https://huggingface.co/new-space</code>
+          <button class="copy-tag" type="button" onclick="copyTxt('https://huggingface.co/new-space')">复制网址</button>
+        </div>
+        <div class="ui-mockup">
+          <div class="ui-mock-cap"><span>HF Space 必核对三项</span><span>两框直连无需额外网关 Token</span></div>
+          <div class="ur-field" style="border-color:#00c853;">
+            ① Space SDK：<b style="color:#4ade80;">✓ Docker → Blank</b>（Hardware 保持免费 <code>CPU basic · Free</code>）
+          </div>
+          <div class="ur-field" style="border-color:#00c853;">
+            ② Visibility：<b style="color:#4ade80;">✓ Public（公开容器路由）</b>（所有 <code>/api/*</code> 与网页均受 <code>API_SECRET</code> 强密码 + 防爆破保护，选 Public 让 App 直接两框连接）
+          </div>
+          <div class="ur-field">
+            ③ Settings → Variables and secrets → <b>New secret</b>（新增 2 个密文）：<br/>
+            • <b style="color:#4ade80;">API_SECRET</b> = 自定义 12 位以上强密码<br/>
+            • <b style="color:#4ade80;">DATABASE_URL</b> = 第 1 步复制的 <code>postgresql://...</code> 连接串
+          </div>
+        </div>
+        <div class="step-p">
+          将 <code>lp-tracker-ms</code> 目录下的 <b><code>Dockerfile.universal</code> 改名为 <code>Dockerfile</code></b> 后上传目录内文件至 Space 根目录，等待状态变为绿色 <b>Running</b>。
+        </div>
+      </article>
+
+      <article class="step-card">
+        <div class="step-head">
+          <span class="step-badge">CLOUD 3</span>
+          <span class="step-title">提取 HTTPS 直连域名填入 App & 可选保活</span>
+        </div>
+        <div class="step-p">
+          1. 复制平台分配的 HTTPS 运行域名（例如 HF 在右上角 <b>Embed this Space</b> 中复制 Direct URL：<code>https://用户名-lp-tracker.hf.space</code>；其他容器云直接复制其分配的 <code>https://xxx</code> 域名）：
+        </div>
+        <div class="ui-mockup">
+          <div class="ur-wrong">❌ 勿填代码仓库网页地址：https://huggingface.co/spaces/用户名/lp-tracker</div>
+          <div class="ur-right">✅ 正确服务直连运行地址：https://用户名-lp-tracker.hf.space</div>
+        </div>
+        <div class="step-p">
+          2. 若所用免费容器平台空闲会休眠，可在免费 <a href="https://uptimerobot.com" target="_blank" rel="noopener">uptimerobot.com</a> 新建监控：类型选 <b>Keyword monitoring</b>，URL 填 <code>https://你的服务域名/health</code>，关键词填 <code>leapauto-tracker</code>，条件选 <b>Start incident when keyword does not exist</b>。<br/>
+          3. 回到手机 App「动态轨迹服务配置」填入该 HTTPS 地址与 <code>API_SECRET</code> → <b>「保存测试」→「同步凭据」</b>！
+        </div>
+        <div class="good-box">
+          💡 <b>通用「家庭共享副账号」防顶号技巧</b>：在零跑官方 App 用家人手机号开通共享副账号 → 在离谱汽车 App 临时登录副账号点一次「同步凭据」喂给服务端 → 退出登回车主主账号（退出账号不会清空轨迹配置！服务端用副号后台采轨迹，手机用主号日常控车+看充电记录，彻底解耦永不互踢）。
+        </div>
+      </article>
+    </div>
   </section>
 
-  <!-- ==================== Tab 2：AI Agent 全自动辅助配置提示词 ==================== -->
+  <!-- ==================== Tab 2：通用聊天 AI 辅助 + 终端 AI Agent 全自动部署双模式 ==================== -->
   <section id="paneAi" class="tab-pane">
-    <article class="step-card">
-      <div class="step-head">
-        <span class="step-badge">AI AGENT</span>
-        <span class="step-title">一句话让 AI 编程助手全自动建仓上线</span>
-      </div>
-      <div class="step-p">
-        如果你电脑上装有 <b>OpenCode、Claude Code、Cursor、Trae、Windsurf 或 Qwen Code</b> 等具备终端执行能力的 AI 助手，<b>连魔搭网页都不用手动点</b>！<br/>
-        只需先完成魔搭账号的阿里云实名认证，然后在魔搭 <a href="https://www.modelscope.cn/my/myaccesstoken" target="_blank" rel="noopener">「个人中心 → 访问令牌」</a> 复制一串带写权限的 <code>ms-...</code> 令牌，点击下方一键复制提示词发给本机 AI 助手，2 分钟全自动搞定并返回可填地址：
-      </div>
-      <div class="copy-line">
-        <code>https://www.modelscope.cn/my/myaccesstoken</code>
-        <button class="copy-tag" type="button" onclick="copyTxt('https://www.modelscope.cn/my/myaccesstoken')">复制令牌页</button>
-      </div>
-      <div class="ui-mockup">
-        <div class="ui-mock-cap"><span>魔搭创空间 AI 全自动部署提示词（实测 100% 跑通）</span><span>替换前两行尖括号即可</span></div>
-        <pre id="aiPromptMs" class="prompt-pre">请帮我将「离谱汽车」动态轨迹采集服务端全自动部署到我的魔搭创空间（ModelScope Studio）：
-1. 我的魔搭 SDK 访问令牌：&lt;在此填入你的 ms-... 访问令牌&gt;
-2. 我要设置的服务管理密码 API_SECRET：&lt;在此填入自定义的12位以上字母+数字强密码&gt;
-3. 期望创空间英文名称：lp-tracker
+    <div class="route-switch" id="aiModeSwitch">
+      <button class="r-btn active" data-aimode="aiModeChat" type="button">💬 聊天 AI 教我配 (豆包/DS等)</button>
+      <button class="r-btn" data-aimode="aiModeAgent" type="button">⚡ 终端 AI 全自动部署</button>
+    </div>
 
-请严格按以下经实测验证的魔搭官方 OpenAPI v1 流程自动执行（全程仅在系统临时目录中操作，严禁将我的令牌写入项目文件或日志，执行完毕后彻底删除本地临时克隆目录与环境变量）：
-1) 从 https://github.com/stephenwang1011/lpauto-release 下载最新 main 分支代码包，提取 lp-tracker-ms/ 目录下的全部部署文件（Dockerfile, ms_deploy.json, README.md, requirements.txt, tracker-version.json, bootstrap.py, ota_updater.py, app.py, web_ui.py, guide.html, db.py, leap_client.py, poller.py, service.py，以及 .gitignore 和 .dockerignore）；
-2) 调用 GET https://modelscope.cn/openapi/v1/users/me（Authorization: Bearer &lt;令牌&gt;，取 data.username）获取我的魔搭用户名（owner）；再调用 GET https://modelscope.cn/openapi/v1/studios/hardware?sdk_type=docker（Authorization: Bearer &lt;令牌&gt;）获取当前账号可用的免费 CPU 规格名称（取 resource_type=="free" 的 name，如 platform/2v-cpu-8g-mem 或 platform/2v-cpu-16g-mem，严禁选用任何 paid/ 付费机型）；
-3) 先调用 GET https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker 检查空间是否已存在：若不存在则调用 POST https://modelscope.cn/openapi/v1/studios 创建创空间（owner=我的用户名，repo_name="lp-tracker"，display_name="LP Tracker"，sdk_type="docker"，visibility="protected" 体验公开代码仓库不可见，hardware=第2步查到的免费 CPU 规格）；若已存在同名空间则直接复用，并调用 PATCH https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker/settings（JSON: {"sdk_type": "docker", "visibility": "protected", "hardware": "&lt;第2步查到的免费CPU规格&gt;"}）确保框架纠偏为 docker；
-4) 在临时目录克隆 https://oauth2:&lt;令牌&gt;@www.modelscope.cn/studios/&lt;owner&gt;/lp-tracker.git，将 lp-tracker-ms 的全部部署文件直接覆盖至仓库根目录（确保 Dockerfile 与 app.py 位于根目录），commit 并 git push 到 master 分支；
-5) 调用 POST（若已存在则 PUT）https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker/secrets 写入密文环境变量（严禁写入明文 variables）：{"key": "API_SECRET", "value": "&lt;我的API_SECRET&gt;"}（无需配置 DATABASE_URL，程序会自动挂载 /mnt/workspace/leapauto-tracker.db 持久盘 SQLite）；
-6) 调用 POST https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker/deploy 触发构建上线，轮询 GET https://modelscope.cn/openapi/v1/studios/&lt;owner&gt;/lp-tracker 直到 runtime.status 变为 "Running"，读取返回的 host 直连域名（形如 https://xxx-lp-tracker.ms.show）；
-7) 使用浏览器兼容 User-Agent（注意请求 .ms.show 时不要携带 Authorization 请求头）请求 GET &lt;host&gt;/health 确认返回 200 OK 且包含 "leapauto-tracker"，再带 X-Tracker-Secret 头请求 GET &lt;host&gt;/api/status 确认 storage.backend == "sqlite"；
-8) 清理所有本地临时目录后，把最终要填进手机「离谱汽车」App 的 .ms.show 服务地址，以及配置免费 UptimeRobot 5 分钟保活（Monitor Type 必选 Keyword monitoring、URL 末尾加 /health、Keyword 填 leapauto-tracker、条件必选 Start incident when keyword does not exist）的完整参数清单发给我。</pre>
-        <button class="primary-action-btn" type="button" onclick="copyAiPrompt()">📋 一键复制「AI Agent 自动部署提示词」</button>
-      </div>
-      <div class="warn-box">
-        🔒 <b>令牌安全提醒</b>：请仅在<b>您自己电脑上的本地可信 AI 编程工具</b>中使用该提示词，切勿把带有真实 <code>ms-...</code> 令牌的消息发到公共微信群或网页聊天室。AI 帮你部署上线成功后，您可以随时去魔搭后台<b>删除或重置该访问令牌</b>，已上线的创空间仍会继续正常运行！
-      </div>
-    </article>
+    <!-- 模式 1：通用网页/手机聊天 AI（豆包 / DeepSeek / ChatGPT / Kimi / 元宝）零幻觉手把手辅助 -->
+    <div id="aiModeChat" class="route-box active">
+      <article class="step-card">
+        <div class="step-head">
+          <span class="step-badge">CHAT AI</span>
+          <span class="step-title">发给豆包 / DeepSeek / ChatGPT / Kimi 手把手定制指导</span>
+        </div>
+        <div class="step-p">
+          不用装任何编程软件！下方提示词已内置本项目的<b>完整精准技术规格</b>（杜绝 AI 乱编端口或漏文件）。一键复制后打开手机或电脑上的 <b>豆包、DeepSeek、ChatGPT、Kimi、腾讯元宝</b> 粘贴发送，只需在最后一行写上你的设备（或把报错截图发给它），AI 就会零幻觉一步一问带你配好：
+        </div>
+        <div class="ui-mockup">
+          <div class="ui-mock-cap"><span>通用对话 AI 零幻觉辅助提示词（所有聊天 AI 通用）</span><span>改最后一行你的设备即可</span></div>
+          <pre id="aiPromptChat" class="prompt-pre">你现在是「离谱汽车」动态轨迹私有服务端的部署顾问。请严格依据以下【唯一真实技术规格】一步一步指导我完成部署或排错（严禁编造不存在的环境变量、端口或命令；每次只教我做 1~2 步，等我反馈结果后再继续下一步）：
+
+【项目唯一真实技术规格】
+1. 官方公开代码仓：https://github.com/stephenwang1011/lpauto-release ，必须使用仓库中的 lp-tracker-ms/ 完整子目录（不可漏掉 bootstrap.py 与 ota_updater.py，否则启动会报 ModuleNotFoundError）。
+2. 架构与端口：标准 Python 3.10+ / FastAPI 服务，默认监听 0.0.0.0:7860；目录内置跨架构通用镜像文件 Dockerfile.universal（基于 python:3.11-slim，兼容 x86_64/ARM64）和一键 docker-compose.yml（默认挂载 ./data:/mnt/workspace 持久保存 SQLite 与每 30 分钟自动热更新文件）。
+3. 环境变量规则：
+   - 有本地持久化磁盘（自有云服务器 VPS / 家庭 NAS / 软路由 / 常开电脑）：唯一必填只有 API_SECRET（12~16位以上字母+数字强密码），数据库自动使用本地 SQLite，无需配置 DATABASE_URL。
+   - 无本地持久磁盘的免运维容器云（Hugging Face Spaces / Render / Koyeb / Zeabur / ClawCloud 等）：需将目录内 Dockerfile.universal 重命名为 Dockerfile，暴露 7860 端口，并在平台 Secrets 密文中配置 API_SECRET 和 DATABASE_URL=postgresql://...（如免费 Neon https://neon.tech 或 Supabase 连接串；HF Space 可见性需设为 Public 以便手机 App 两框直连）。
+   - 裸机无 Docker 启动命令：pip install -r requirements.txt 后运行 python -u bootstrap.py --entry app.py（带 API_SECRET 环境变量）。
+4. 机房 WAF 避坑：零跑网关对阿里云（含魔搭创空间 ModelScope、阿里云 ECS）等部分机房 IP 启用了 WAF 拦截，采集会报 HTTP 405 (query)；请避开魔搭/阿里云直连，或通过环境变量 LEAP_PROXY_URL=http://代理IP:端口 指定代理出口。
+5. 验收与手机 App 接入规则：
+   - 手机 App「设置 -> 动态轨迹服务配置」只有两个输入框：「轨迹服务地址」+「管理密码 (API_SECRET)」。
+   - 安全约束：公网域名与公网 IP 强制要求 https://（公网服务器可用 Caddy 两行配置 `域名 { reverse_proxy 127.0.0.1:7860 }`、Nginx、1Panel、宝塔、Lucky 或 Cloudflare Tunnel 反代）；仅家庭局域网私网 IP（192.168.x.x / 10.x.x.x / 172.16~31.x.x）与 Tailscale 异地组网网段（100.64.0.0/10，如 http://100.x.y.z:7860）允许直接使用 http://。
+   - 自检接口：GET /health 应返回 200 且含 leapauto-tracker；带请求头 X-Tracker-Secret: &lt;API_SECRET&gt; 调用 POST /api/diag/gateway-probe 返回 waf_blocked: false 即代表当前网络出口可正常连通零跑网关。
+
+【我的实际设备/环境与需求】
+我的情况是：&lt;在此填写，例如：我有一台飞牛 fnOS NAS 没公网 IP / 我有一台腾讯云 Ubuntu 服务器和域名 / 我没有任何服务器想用免费方案&gt;
+请先告诉我最适合我的方案，并从第 1 步开始手把手教我。</pre>
+          <button class="primary-action-btn" type="button" onclick="copyChatAiPrompt()">📋 一键复制「通用聊天 AI 辅助提示词」</button>
+        </div>
+      </article>
+    </div>
+
+    <!-- 模式 2：终端型 AI Agent 全自动无人值守部署 -->
+    <div id="aiModeAgent" class="route-box">
+      <article class="step-card">
+        <div class="step-head">
+          <span class="step-badge">AI AGENT</span>
+          <span class="step-title">一句话让终端 AI 助手全自动部署并验收</span>
+        </div>
+        <div class="step-p">
+          使用 <b>OpenCode、Claude Code、Cursor、Trae 或 Windsurf</b> 等具备终端执行能力的 AI 编程助手，复制下方提示词即可全自动部署到<b>任意 Linux 云服务器（VPS）、家庭 NAS、本机或 Hugging Face 容器云</b>（连强密码都可由 AI 自动生成）：
+        </div>
+        <div class="ui-mockup">
+          <div class="ui-mock-cap"><span>终端 AI Agent 全自动部署提示词</span><span>按目标环境填对应项即可</span></div>
+          <pre id="aiPromptMs" class="prompt-pre">请帮我全自动部署并验收「离谱汽车」动态轨迹采集服务端（按下方我提供的目标环境执行；全程严禁将密钥写入公开仓库，完成后清理临时凭据）：
+
+【基础配置】服务管理密码 API_SECRET：&lt;可自定义16位强密码，若未修改此尖括号请自动为我生成20位随机字母+数字强密码&gt;
+
+【模式 A：部署到 Linux 云服务器 (VPS) / 家庭 NAS / 软路由 / 本机】
+- 目标机器 SSH（就在当前电脑本机部署则留空）：&lt;如 root@你的服务器IP 或留空&gt;
+- 公网反代域名（走局域网或 Tailscale 则留空）：&lt;如 track.example.com 或留空&gt;
+1) 从 https://github.com/stephenwang1011/lpauto-release 拉取完整 lp-tracker-ms/ 目录到持久化路径（如 /opt/leapauto-tracker/lp-tracker-ms，务必保留全部文件含 bootstrap.py 与 ota_updater.py）；
+2) 若目标机器有 Docker，写入 .env（API_SECRET=&lt;密码&gt;）并执行 docker compose up -d --build（使用内置 Dockerfile.universal 与 ./data:/mnt/workspace SQLite 持久化）；若无 Docker，则用 Python 3.10+ venv 安装 requirements.txt 并配置 systemd 常驻运行 python -u bootstrap.py --entry app.py；
+3) 若填写了公网反代域名，自动配置本机 Caddy / Nginx 将 HTTPS 流量反代至 127.0.0.1:7860；
+4) 请求 GET /health 确认返回 200（含 leapauto-tracker），再带 X-Tracker-Secret 头请求 POST /api/diag/gateway-probe 验证 waf_blocked == false（若为 true 提示我配置 LEAP_PROXY_URL 或更换非受限机房），最后输出可直接填入手机 App 两框的「轨迹服务地址」与「API_SECRET」。
+
+【模式 B：免服务器部署到 Hugging Face Space（或其他容器云）+ Neon 数据库】
+- HF Write Token：&lt;在此填入 hf_... 写权限令牌，不用模式 B 则留空&gt;
+- DATABASE_URL：&lt;在此填入 Neon/Supabase 的 postgresql://... 连接串&gt;
+1) 拉取完整 lp-tracker-ms/ 目录并将 Dockerfile.universal 复制覆盖为 Dockerfile；
+2) 调用 HF Hub API 创建或复用 Public Docker Space（&lt;owner&gt;/lp-tracker，sdk=docker，private=false，免费 cpu-basic），通过 Space Secret API 写入密文 API_SECRET 与 DATABASE_URL；
+3) git push 上线后轮询 /runtime 直至 RUNNING 且 GET /health 返回 200 OK，调用 POST /api/diag/gateway-probe 验证 waf_blocked == false，清理本地临时目录后把 https://&lt;owner&gt;-lp-tracker.hf.space 直连地址、API_SECRET 以及 UptimeRobot 保活参数（Keyword monitoring、关键词 leapauto-tracker、条件 Start incident when keyword does not exist）发给我。</pre>
+          <button class="primary-action-btn" type="button" onclick="copyAiPrompt()">📋 一键复制「终端 AI Agent 全自动提示词」</button>
+        </div>
+        <div class="warn-box">
+          🔒 <b>安全提醒</b>：请仅在<b>您自己电脑上的本地可信 AI 编程工具</b>中使用含 SSH 或平台令牌的提示词，切勿发到公共群聊。
+        </div>
+      </article>
+    </div>
   </section>
 
-  <!-- ==================== Tab 3：常见排错 FAQ（纯国内魔搭 + UptimeRobot） ==================== -->
+  <!-- ==================== Tab 3：通用常见排错 FAQ ==================== -->
   <section id="paneFaq" class="tab-pane">
     <div class="faq-item open">
-      <button class="faq-q" type="button"><span>🔄 收到 App「采集服务有新版本」提示时，如何 30 秒无损升级？</span><span>⌄</span></button>
-      <div class="faq-a"><b>升级代码绝不会丢失已存的历史行程、充电账单或登录凭据</b>（数据保存在独立的 <code>/mnt/workspace/leapauto-tracker.db</code> 持久盘中）。<br/>• <b>v6.3.3 及以上版本（全自动免打扰热更新）</b>：已内置每 <b>30 分钟</b>自动巡检 GitHub 官方发布仓（SHA-256 强校验 + 驻车空闲 0.5s 无感热更 + 异常自动回滚），您也可以在 Web 工作台顶部点击 <b>「运维管理 → 立即检查并更新」</b> 1 秒即刻升级！<br/>• <b>早期旧版本首次升至 v6.3.3</b>：打开公开仓 <code>https://github.com/stephenwang1011/lpauto-release</code> 下载最新 ZIP，将 <code>lp-tracker-ms</code> 内全部文件在魔搭「空间文件 → 上传文件」同名覆盖至根目录并重启创空间（或用上方 <b>「🤖 AI 自动代配」</b> 一键代升），升至 v6.3.3 后未来版本即可全自动跟进！</div>
+      <button class="faq-q" type="button"><span>1. 部署在魔搭创空间或某台云服务器上，采集报 HTTP 405 (query) 怎么办？</span><span>⌄</span></button>
+      <div class="faq-a">说明该云机房的公网出口 IP 段（如阿里云/魔搭机房）被零跑网关的阿里云盾 WAF 拦截了。<br/>• <b>最简解决</b>：换到 <b>家庭 NAS / 软路由（住宅宽带 IP 永不被封）</b>、未受限的其他云厂商 VPS，或 <b>Hugging Face Spaces</b>；<br/>• <b>保留原服务器进阶解决</b>：如果您仍想用这台云服务器，只需给容器增加一个环境变量 <code>LEAP_PROXY_URL=http://你的家庭或非受限代理IP:端口</code>，采集请求就会经该代理出口访问零跑网关。</div>
     </div>
     <div class="faq-item">
-      <button class="faq-q" type="button"><span>1. UptimeRobot 刚建好就变红灯 Down，提示 Keyword exists？</span><span>⌄</span></button>
-      <div class="faq-a"><code>Keyword to look for</code> 右侧下拉框保留了默认的 <code>Start incident when keyword exists</code>（填反了，导致服务正常在线反而报警！）。点进该监控点击 <b>Edit</b>，把右边下拉框改为 <b>Start incident when keyword does not exist</b> 保存即秒变绿灯 Up。</div>
+      <button class="faq-q" type="button"><span>🔄 2. 收到 App「采集服务有新版本」提示时，任何平台都能自动热更新吗？</span><span>⌄</span></button>
+      <div class="faq-a"><b>是的，且升级绝不丢历史数据！</b><br/>• 只要通过内置默认入口（<code>bootstrap.py</code>，Docker Compose 默认已启用）启动，不论跑在自有服务器、NAS 还是容器云，默认每 <b>30 分钟</b>都会自动巡检 GitHub 官方发布仓（SHA-256 校验 + 驻车空闲 1 秒无感热更），也可在 Web 工作台点击 <b>「运维管理 → 立即检查并更新」</b>；<br/>• 若需手动重建 Docker 镜像，在服务器目录执行 <code>git pull &amp;&amp; docker compose up -d --build</code> 即可（数据在独立的 <code>./data</code> 或外部 PostgreSQL 中完好保留）。</div>
     </div>
     <div class="faq-item">
-      <button class="faq-q" type="button"><span>2. UptimeRobot 一直红灯报 403 Forbidden？</span><span>⌄</span></button>
-      <div class="faq-a">新建监控时顶部类型框没改，用了默认的 <code>HTTP / website monitoring</code>（默认发送 <code>HEAD</code> 请求会被魔搭边缘网关拦截回 403）。请把最顶部的类型大框点开切换为第 2 项 <b>Keyword monitoring</b>（发送标准 <code>GET</code> 请求，返回 200 OK）。</div>
+      <button class="faq-q" type="button"><span>3. 用自己的云服务器（公网 IP）保存地址时，App 提示“公网地址必须使用 HTTPS”？</span><span>⌄</span></button>
+      <div class="faq-a">为防止您的零跑登录凭据与车辆实时位置在公网被明文嗅探，<b>所有公网域名和公网 IP 均强制要求 <code>https://</code></b>（仅家庭局域网 <code>192.168.x.x</code> / <code>10.x.x.x</code> / <code>172.16~31.x.x</code> 及 Tailscale <code>100.64.0.0/10</code> 加密内网放行 <code>http://</code>）。<br/>在自有云服务器上只需用 <b>Caddy</b>（自动免费申请证书，2 行配置：<code>track.你的域名.com { reverse_proxy 127.0.0.1:7860 }</code>）、Nginx、1Panel、宝塔或 Cloudflare Tunnel 套一层 HTTPS 反代即可；若没有域名，也可在云服务器与手机上装免费 <b>Tailscale</b> 用 <code>http://100.x.y.z:7860</code> 加密直连！</div>
     </div>
     <div class="faq-item">
-      <button class="faq-q" type="button"><span>3. App 保存时提示“不能直接使用魔搭网页地址 (modelscope.cn/studios/...)”？</span><span>⌄</span></button>
-      <div class="faq-a"><code>modelscope.cn/studios/...</code> 是魔搭社区的外层网页壳，不能直接转发接口。请在创空间「空间内容」展示框右上角点击 <b>↗ 独立窗口打开</b>，复制新标签页里的 <b>https://xxx.ms.show</b> 直连域名填入 App。</div>
+      <button class="faq-q" type="button"><span>4. 家庭 NAS 在家连 Wi-Fi 能看轨迹，出门用 5G 流量怎么随时连？</span><span>⌄</span></button>
+      <div class="faq-a">即使出门在外手机没连回家里，<b>家里的 NAS 仍在 24 小时不间断记录每一趟行程</b>（回家连 Wi-Fi 打开 App 即自动补齐）。<br/>若想户外 5G 随时实时查看，在 NAS 与手机上同时装免费的 <b>Tailscale</b>（或 ZeroTier），App 地址填 <code>http://100.x.y.z:7860</code> 即可免公网 IP 全天候直连；家里有公网 IPv4/IPv6 的车友也可用 Lucky 配 <code>https://域名:端口</code> 反代。</div>
     </div>
     <div class="faq-item">
-      <button class="faq-q" type="button"><span>4. App 提示“魔搭网关要求登录 (Please login first)”？</span><span>⌄</span></button>
-      <div class="faq-a">创空间创建时选成了“完全私有 / 仅自己可见”，外部请求会被魔搭登录墙拦截。请进入魔搭创空间「设置」，将可见性改为 <b>「体验公开、代码仓库不可见」</b>（或「公开」）。</div>
+      <button class="faq-q" type="button"><span>5. 部署在其他容器云（Render / Koyeb / Zeabur / HF）通用注意事项？</span><span>⌄</span></button>
+      <div class="faq-a">① 无持久化卷的容器云务必配置 <code>DATABASE_URL=postgresql://...</code>（如免费 Neon / Supabase），否则容器重建会清空本地 SQLite；<br/>② 容器端口填 <code>7860</code>，并使用目录中的 <code>Dockerfile.universal</code>（重命名为 <code>Dockerfile</code>）；<br/>③ 若用 HF Space，在 Settings 中将空间设为 <b>Public</b> 并复制 <code>https://用户名-空间名.hf.space</code> 直连域名填入 App 两框。</div>
     </div>
     <div class="faq-item">
-      <button class="faq-q" type="button"><span>5. App 点保存测试报 HTTP 502 / 503 / 504 或返回了网页？</span><span>⌄</span></button>
-      <div class="faq-a">说明创空间此前空闲休眠了，当前请求正在触发容器冷启动唤醒。等待约 <b>20 ~ 35 秒</b>后再点一次「保存测试」即可连通；连通后务必按 STEP 4 配好 UptimeRobot 每 5 分钟保活。</div>
-    </div>
-    <div class="faq-item">
-      <button class="faq-q" type="button"><span>6. App 提示“管理密码 (API_SECRET) 不正确”或创空间刚建好报“运行错误”？</span><span>⌄</span></button>
-      <div class="faq-a">创空间刚上传完代码但还未配置密码前，首次自动启动显示「运行错误」属正常安全保护。请在魔搭「设置 → 密文变量（Secrets）」添加或核对 <code>API_SECRET</code>（<b>切勿填进公开可读的明文变量 Variables</b>，注意首尾不要多空格），保存后点一次 <b>「重启创空间」</b> 即会变成绿灯「运行中」。</div>
-    </div>
-    <div class="faq-item">
-      <button class="faq-q" type="button"><span>7. 魔搭重启或更新代码后，已采集的历史轨迹会丢吗？</span><span>⌄</span></button>
-      <div class="faq-a"><b>不会丢！</b> 数据库默认落在魔搭独立持久化挂载卷 <code>/mnt/workspace/leapauto-tracker.db</code> 中，日常重启、休眠唤醒、升级代码数据均完好保留（而且你手机 App 本地也持久保存了 1000 趟账单与 2000 笔充电记录）。唯一注意：<b>不要主动删除创空间或修改创空间英文名</b>，删空间或改名会清空持久卷。</div>
-    </div>
-    <div class="faq-item">
-      <button class="faq-q" type="button"><span>8. 确认部署页报“部署入口文件 缺失：识别到当前配置的启动文件与选择的框架不匹配”？</span><span>⌄</span></button>
-      <div class="faq-a">通常由以下三点之一引起：<br/>① 在「下一步：部署设置」中保留了默认的 <code>Gradio</code> 或 <code>Static</code> 框架 —— 请点返回上一步将<b>应用部署框架</b>手动切换为 <b>Docker</b>（若 Docker 置灰不可选，请先在魔搭个人中心完成免费阿里云实名认证绑定）；<br/>② 手动上传文件时把外层文件夹套了进去，导致变成 <code>lp-tracker-ms/Dockerfile</code> —— 请确保创空间根目录直接能看到 <code>Dockerfile</code> 与 <code>app.py</code>；<br/>③ 使用了旧版带 <code>entry_file: app.py</code> 的 <code>README.md</code> —— 删除 <code>README.md</code> 顶部 <code>deployspec</code> / <code>entry_file: app.py</code> 两行或重新下载最新部署包即可。</div>
+      <button class="faq-q" type="button"><span>6. UptimeRobot 保活监控怎么配才不会误报红灯？</span><span>⌄</span></button>
+      <div class="faq-a">自有云服务器与家庭 NAS 24 小时常开<b>无需配置保活</b>；仅免费休眠型容器云需要：新建监控时类型选 <b>Keyword monitoring</b>，URL 填 <code>https://你的服务域名/health</code>，关键词填 <code>leapauto-tracker</code>，右侧条件框务必改为 <b>Start incident when keyword does not exist</b>。</div>
     </div>
   </section>
 </main>
@@ -529,18 +600,24 @@
 
   window.copyPcCheatSheet = function() {
     const pack = [
-      "【离谱汽车 · 魔搭国内极速轨迹 5 分钟 0 元部署速查包】",
-      "1. 下载部署包：https://github.com/stephenwang1011/lpauto-release （点右上角 Code -> Download ZIP 解压，取 lp-tracker-ms 文件夹共12个文件）",
-      "2. 魔搭一键创建：https://www.modelscope.cn/studios/create?template=quick （先在个人中心绑阿里云免费实名；选免费CPU + 体验公开代码不可见，上传 lp-tracker-ms 文件夹；若走手动传文件在「部署设置」框架必改选 Docker；在「设置 -> 密文变量」新增 API_SECRET=自定义12位以上密码，重启上线；点展示框右上角 ↗ 独立窗口拿 https://xxx.ms.show 直连域名）",
-      "3. UptimeRobot保活：https://uptimerobot.com （Monitoring -> +New，顶部类型框必改选第2项 Keyword monitoring，URL 填 https://你的域名.ms.show/health ，关键词填 leapauto-tracker ，右侧条件框必改选 Start incident when keyword does not exist ，间隔 5m 保存变绿灯 Up）",
-      "4. 回到手机 App「设置 -> 动态轨迹服务配置」，填 .ms.show 地址和 API_SECRET 两项 -> 保存测试 -> 同步凭据即可！"
+      "【离谱汽车 · 动态轨迹全平台通用私有部署速查包】",
+      "⚠️ 机房提示：零跑网关对阿里云/魔搭等部分机房出口启用了 WAF 拦截（报 HTTP 405），请避开魔搭直连（或配 LEAP_PROXY_URL 代理）。",
+      "1. 获取通用部署包：https://github.com/stephenwang1011/lpauto-release （解压或 git clone 进入 lp-tracker-ms 目录，默认监听 7860 端口）",
+      "2A. 【自有云服务器 VPS / 家庭 NAS / 软路由 / 常开电脑（自带本地 SQLite）】一行启动：API_SECRET=自定义16位强密码 docker compose up -d --build （无 Docker 可跑：pip install -r requirements.txt && API_SECRET=强密码 python -u bootstrap.py --entry app.py）。公网服务器用 Caddy/Nginx/Lucky 配 HTTPS 反代 7860；无公网 IP 或家庭 NAS 推荐装免费 Tailscale 填 http://100.x.y.z:7860 或局域网 http://192.168.x.x:7860",
+      "2B. 【免服务器容器云（HF / Render / Koyeb / Zeabur 等 + 免费 Neon PG 库）】① https://neon.tech 建库复制 postgresql:// 连接串；② 将 Dockerfile.universal 改名为 Dockerfile 部署到容器云（HF Space 选 Docker+Public），Secrets 配置 API_SECRET 与 DATABASE_URL；③ 复制分配的 HTTPS 运行域名（可选配 UptimeRobot Keyword monitoring 监控 /health 关键词 leapauto-tracker，条件 Start incident when keyword does not exist）",
+      "3. 回到手机 App「设置 -> 动态轨迹服务配置」，填入服务地址和 API_SECRET 两项 -> 保存测试 -> 同步凭据即可！"
     ].join("\n");
-    window.copyTxt(pack, "✅ 电脑端部署速查包已复制！去微信粘贴发给电脑即可");
+    window.copyTxt(pack, "✅ 全平台通用部署速查包已复制！去微信粘贴发给电脑即可");
+  };
+
+  window.copyChatAiPrompt = function() {
+    const txt = document.getElementById("aiPromptChat").innerText;
+    window.copyTxt(txt, "💬 聊天 AI 辅助提示词已复制！发给豆包/DeepSeek/ChatGPT 并填上你的设备即可");
   };
 
   window.copyAiPrompt = function() {
     const txt = document.getElementById("aiPromptMs").innerText;
-    window.copyTxt(txt, "🤖 AI 自动部署提示词已复制！替换前两行令牌和密码后发给 AI 即可");
+    window.copyTxt(txt, "🤖 AI 通用自动部署提示词已复制！填写目标环境参数后发给 AI 即可");
   };
 
   document.getElementById("gTabs").addEventListener("click", function(ev) {
@@ -550,6 +627,28 @@
     document.querySelectorAll(".g-tab").forEach(function(b) { b.classList.toggle("active", b === btn); });
     document.querySelectorAll(".tab-pane").forEach(function(p) { p.classList.toggle("active", p.id === targetId); });
   });
+
+  const routeSwitch = document.getElementById("routeSwitch");
+  if (routeSwitch) {
+    routeSwitch.addEventListener("click", function(ev) {
+      const btn = ev.target.closest(".r-btn");
+      if (!btn) return;
+      const targetRoute = btn.getAttribute("data-route");
+      routeSwitch.querySelectorAll(".r-btn").forEach(function(b) { b.classList.toggle("active", b === btn); });
+      document.getElementById("paneSteps").querySelectorAll(".route-box").forEach(function(box) { box.classList.toggle("active", box.id === targetRoute); });
+    });
+  }
+
+  const aiModeSwitch = document.getElementById("aiModeSwitch");
+  if (aiModeSwitch) {
+    aiModeSwitch.addEventListener("click", function(ev) {
+      const btn = ev.target.closest(".r-btn");
+      if (!btn) return;
+      const targetMode = btn.getAttribute("data-aimode");
+      aiModeSwitch.querySelectorAll(".r-btn").forEach(function(b) { b.classList.toggle("active", b === btn); });
+      document.getElementById("paneAi").querySelectorAll(".route-box").forEach(function(box) { box.classList.toggle("active", box.id === targetMode); });
+    });
+  }
 
   const initPane = document.body.getAttribute("data-init-pane") || params.get("pane");
   if (initPane && document.getElementById(initPane)) {

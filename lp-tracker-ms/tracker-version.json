@@ -9,10 +9,10 @@
     "修正远端 CDN 清单缓存落后时的状态提示，并新增自建 NAS / 云服务器通用 Docker Compose 部署支持"
   ],
   "files": {
-    "app.py": "7884167a9a711f6075612ead26e1df4a722f702b7798e28233adb3d42c83e067",
+    "app.py": "7a7e9e6444e63119d2e52a04935d46ce6c7fdaa888ddd4486223dfe20c0429d2",
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
     "db.py": "89fdab85faa24e462bb6fea609adf790ec0c8686749d3cb1950d8c5126d2a461",
-    "guide.html": "c70ca640eec4e9ccb538becbd2030e4f875b85bde4a2dd92c39ceb77d832755e",
+    "guide.html": "2f4feb615a6239c1ee49a297bbd0ee7b5a5f14b271098fa34f82360112d4ba49",
     "leap_client.py": "6ced5fe851cf3e98edc2197203148f6352f0e5c7f270ed50756adeaa609be954",
     "ota_updater.py": "807211230e286449817713b47209b8467479e65a63e5d4d7a36dcc7a75256ad2",
     "poller.py": "5d84b71fae1fa6897e417c0ca53fd5cff668883da935059f7649ead30755f302",

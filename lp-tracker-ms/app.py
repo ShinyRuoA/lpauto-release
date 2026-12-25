@@ -458,12 +458,12 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
 def create_runtime() -> Tuple[FastAPI, BackgroundTrackPoller]:
     api_secret = os.getenv("API_SECRET", "").strip()
     if len(api_secret) < 8:
-        raise RuntimeError("环境变量 API_SECRET 未设置或长度不足 8 位，请在魔搭创空间「设置 → 密文变量（Secrets）」中配置并重启创空间")
+        raise RuntimeError("环境变量 API_SECRET 未设置或长度不足 8 位，请在容器环境变量或平台密文变量（Secrets）中配置后重启服务")
 
     database_url, is_fallback = resolve_database_url(os.getenv("DATABASE_URL", ""))
     if is_fallback:
         logger.warning(
-            "未检测到 /mnt/workspace 持久化挂载目录，已回退使用本地目录数据库（若在魔搭创空间运行，请确认创空间持久化卷状态）"
+            "未检测到 /mnt/workspace 持久化挂载目录，已使用本地 ./data/leapauto-tracker.db（若在无持久盘的容器云运行，请配置 DATABASE_URL=postgresql://...）"
         )
     else:
         db_kind = "SQLite (/mnt/workspace)" if database_url.startswith("sqlite://") else "PostgreSQL"
