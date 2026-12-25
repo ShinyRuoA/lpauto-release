@@ -2,8 +2,8 @@
   "versionName": "6.4.2",
   "versionCode": 6004002,
   "tagName": "v6.4.2",
-  "publishedAt": "2026-12-25T01:36:47Z",
+  "publishedAt": "2026-12-25T02:00:58Z",
   "downloadUrl": "https://github.com/stephenwang1011/lpauto-release/releases/download/v6.4.2/-6.4.2.apk",
-  "sha256": "773adef8af74e283eaeb9f1cd7ad8e44a6814cce6d8939125c6450947f9a59b7",
+  "sha256": "fdf4da241c128c710067693074039ec5c379e424b056b41c5f0e566cf4f4e423",
   "updateDescription": "1. 魔搭服务器已被零跑无情封杀，请选自有服务器进行部署或者其他云服务器部署采集服务；动态轨迹服务同步升级通用服务器配置：保持极简两框布局，支持家庭局域网 NAS / Tailscale 异地组网地址与任意 HTTPS 服务地址\n2. 主界面右上角「设置」按钮新增更新提醒角标：检测到 App 或已配置的轨迹采集服务有更新时亮起琥珀橙镂空圆点并联动高亮指引\n3. 对齐零跑官方 App 协议版本号至 1.23.08，轨迹采集服务端同步升级至 v6.4.2（支持跨实例历史行程归档迁移、通用 Docker Compose 部署与双模式 AI 辅助/自动配置教程）\n4. ⚠️ 若旧版无法应用内更新，请点击或浏览器打开手动下载：https://www.pgyer.com/lingpaozhikong"
 }
