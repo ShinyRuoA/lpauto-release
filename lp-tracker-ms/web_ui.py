@@ -557,6 +557,25 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   .spm-val.warn { color: #fbbf24; }
   .spm-hint { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   @media (max-width: 640px) { .sp-metrics { grid-template-columns: repeat(2, 1fr); } }
+  .cfg-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 9px; font-variant-numeric: tabular-nums; }
+  @media (max-width: 600px) { .cfg-grid { grid-template-columns: 1fr; } }
+  .cfg-item {
+    background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 9px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .cfg-lbl { font-size: 11.5px; font-weight: 600; color: var(--text-main); display: flex; justify-content: space-between; gap: 6px; }
+  .cfg-lim { font-size: 10.5px; font-weight: 500; color: var(--text-sub); }
+  .cfg-input {
+    width: 100%; height: 31px; border-radius: 7px; border: 1px solid rgba(255, 255, 255, 0.14);
+    background: #0d1117; color: var(--text-main); padding: 0 9px; font-size: 12.5px;
+    font-family: Consolas, Monaco, monospace; outline: none;
+  }
+  .cfg-input:focus { border-color: rgba(0, 200, 83, 0.65); }
+  .cfg-input.invalid { border-color: #ef4444 !important; background: rgba(239, 68, 68, 0.10); color: #fca5a5; }
+  .cfg-time-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 6px; }
+  .cfg-status-msg { font-size: 11.5px; line-height: 1.45; padding: 6px 9px; border-radius: 8px; }
+  .cfg-status-msg.ok { background: rgba(0, 200, 83, 0.10); color: #4ade80; border: 1px solid rgba(0, 200, 83, 0.28); }
+  .cfg-status-msg.err { background: rgba(239, 68, 68, 0.12); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
   .admin-pre {
     background: #0d1117; border: 1px solid var(--border-soft); border-radius: 10px;
     padding: 12px; font-family: Consolas, Monaco, monospace; font-size: 12px;
@@ -848,6 +867,64 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
         <div id="admOtaSub" style="font-size:11px;color:var(--text-sub);margin-top:4px;line-height:1.4;">
           仓库：-- · 上次检查：尚未执行
+        </div>
+      </div>
+      <div id="admPollerCfgPanel" class="storage-panel">
+        <div class="sp-head">
+          <div class="sp-title">
+            <span>⏱️ 采集频率与防风控时段设置</span>
+            <span id="admCfgSourceTag" class="sp-sub-tag">默认推荐</span>
+          </div>
+          <span id="admCfgBudgetBadge" class="sp-pct">预估静置 ~870 次/天（上限 ≤1200）</span>
+        </div>
+        <div class="cfg-grid">
+          <div class="cfg-item">
+            <div class="cfg-lbl"><span>行车中采集间隔 (秒)</span><span class="cfg-lim">安全 ≥10 ~ 120s</span></div>
+            <input id="cfgDrivingSec" class="cfg-input" type="number" min="10" max="120" step="1" value="15" />
+          </div>
+          <div class="cfg-item">
+            <div class="cfg-lbl"><span>解锁/开门/空调预备 (秒)</span><span class="cfg-lim">≥15 ~ 180s 且 ≥行车</span></div>
+            <input id="cfgPreDriveSec" class="cfg-input" type="number" min="15" max="180" step="1" value="20" />
+          </div>
+          <div class="cfg-item">
+            <div class="cfg-lbl"><span>上电待命/停稳缓冲 (秒)</span><span class="cfg-lim">≥20 ~ 300s 且 ≥预备</span></div>
+            <input id="cfgStandbySec" class="cfg-input" type="number" min="20" max="300" step="1" value="30" />
+          </div>
+          <div class="cfg-item">
+            <div class="cfg-lbl"><span>充电中采样间隔 (秒)</span><span class="cfg-lim">安全 ≥60 ~ 600s</span></div>
+            <input id="cfgChargingSec" class="cfg-input" type="number" min="60" max="600" step="1" value="90" />
+          </div>
+          <div class="cfg-item">
+            <div class="cfg-lbl"><span>日间停车休眠间隔 (秒)</span><span class="cfg-lim">安全 ≥60 ~ 1800s</span></div>
+            <input id="cfgParkedSec" class="cfg-input" type="number" min="60" max="1800" step="1" value="90" />
+          </div>
+          <div class="cfg-item">
+            <div class="cfg-lbl"><span>夜间静默休眠间隔 (秒)</span><span class="cfg-lim">≥120 ~ 3600s 且 ≥日间</span></div>
+            <input id="cfgNightParkedSec" class="cfg-input" type="number" min="120" max="3600" step="1" value="180" />
+          </div>
+          <div class="cfg-item">
+            <div class="cfg-lbl"><span>夜间静默时段 (北京时间)</span><span class="cfg-lim">跨度强制 ≥3h ~ 12h</span></div>
+            <div class="cfg-time-row">
+              <input id="cfgNightStart" class="cfg-input" type="time" value="00:30" />
+              <span style="color:var(--text-sub);font-size:11.5px;">至</span>
+              <input id="cfgNightEnd" class="cfg-input" type="time" value="05:00" />
+            </div>
+          </div>
+          <div class="cfg-item">
+            <div class="cfg-lbl"><span>随机抖动 (%) / 挂P结单缓冲 (分)</span><span class="cfg-lim">抖动 ≥10% · 缓冲 2~60m</span></div>
+            <div class="cfg-time-row">
+              <input id="cfgJitterPct" class="cfg-input" type="number" min="10" max="35" step="1" value="15" title="驻车随机抖动百分比 (10%~35%)" />
+              <span style="color:var(--text-sub);font-size:11px;">% /</span>
+              <input id="cfgParkFinishMin" class="cfg-input" type="number" min="2" max="60" step="1" value="30" title="挂P挡未锁车结单缓冲分钟 (2~60分钟)" />
+            </div>
+          </div>
+        </div>
+        <div id="admCfgValidationMsg" class="cfg-status-msg ok">
+          🔒 防封安全护栏已启用：低于安全下限或全天预估静置请求超 1200 次将被自动拦截禁止保存。
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+          <button id="admCfgResetBtn" class="pill-btn" style="height:29px;font-size:12px;" type="button">恢复默认推荐值</button>
+          <button id="admCfgSaveBtn" class="pill-btn" style="height:29px;font-size:12px;padding:0 13px;background:rgba(0,200,83,0.18);border-color:rgba(0,200,83,0.55);color:#4ade80;font-weight:700;" type="button">保存并立即生效</button>
         </div>
       </div>
       <div id="admStoragePanel" class="storage-panel" style="display:none;">
@@ -4060,6 +4137,214 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     $("admOtaSub").textContent = parts.join(" · ");
   }
 
+  function parseHhmmToMin(s) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || "").trim());
+    if (!m) return -1;
+    const hh = Number(m[1]), mm = Number(m[2]);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return -1;
+    return hh * 60 + mm;
+  }
+
+  function calcNightSpanMin(sMin, eMin) {
+    if (sMin < 0 || eMin < 0 || sMin === eMin) return 0;
+    return eMin > sMin ? (eMin - sMin) : ((1440 - sMin) + eMin);
+  }
+
+  function renderAdminPollerCfgPanel(cfg) {
+    if (!cfg || typeof cfg !== "object" || !$("admPollerCfgPanel")) return;
+    $("cfgDrivingSec").value = cfg.driving_interval_sec != null ? cfg.driving_interval_sec : 15;
+    $("cfgPreDriveSec").value = cfg.pre_drive_interval_sec != null ? cfg.pre_drive_interval_sec : 20;
+    $("cfgStandbySec").value = cfg.standby_interval_sec != null ? cfg.standby_interval_sec : 30;
+    $("cfgChargingSec").value = cfg.charging_interval_sec != null ? cfg.charging_interval_sec : 90;
+    $("cfgParkedSec").value = cfg.parked_interval_sec != null ? cfg.parked_interval_sec : 90;
+    $("cfgNightParkedSec").value = cfg.night_parked_interval_sec != null ? cfg.night_parked_interval_sec : 180;
+    if (cfg.night_start_hhmm) {
+      $("cfgNightStart").value = cfg.night_start_hhmm;
+    } else if (cfg.night_window_shanghai && cfg.night_window_shanghai.indexOf("-") > 0) {
+      const sp = cfg.night_window_shanghai.split("-");
+      $("cfgNightStart").value = sp[0];
+      $("cfgNightEnd").value = sp[1];
+    }
+    if (cfg.night_end_hhmm) {
+      $("cfgNightEnd").value = cfg.night_end_hhmm;
+    }
+    $("cfgJitterPct").value = cfg.parked_jitter_pct != null ? cfg.parked_jitter_pct : Math.round((cfg.parked_jitter_ratio || 0.15) * 100);
+    $("cfgParkFinishMin").value = cfg.park_finish_min != null ? cfg.park_finish_min : Math.round((cfg.park_finish_sec || 1800) / 60);
+    const isCustom = cfg.config_source === "custom";
+    $("admCfgSourceTag").textContent = isCustom ? "自定义已持久化" : "默认安全推荐";
+    $("admCfgSourceTag").style.color = isCustom ? "#4ade80" : "var(--text-sub)";
+    validateAdminPollerCfgForm(false);
+  }
+
+  function validateAdminPollerCfgForm(showReadyHint) {
+    const fields = [
+      "cfgDrivingSec", "cfgPreDriveSec", "cfgStandbySec", "cfgChargingSec",
+      "cfgParkedSec", "cfgNightParkedSec", "cfgNightStart", "cfgNightEnd",
+      "cfgJitterPct", "cfgParkFinishMin"
+    ];
+    fields.forEach(id => { if ($(id)) $(id).classList.remove("invalid"); });
+
+    function readIntField(id, label, lo, hi, unit) {
+      const raw = String($(id).value || "").trim();
+      if (!/^-?\d+$/.test(raw)) {
+        $(id).classList.add("invalid");
+        return { err: label + " 必须填写整数（安全范围 " + lo + "~" + hi + unit + "）" };
+      }
+      const v = Number(raw);
+      if (v < lo) {
+        $(id).classList.add("invalid");
+        return { err: "⚠️ " + label + " 低于安全下限 " + lo + unit + "（当前 " + v + unit + "），为防零跑封禁已禁止保存" };
+      }
+      if (v > hi) {
+        $(id).classList.add("invalid");
+        return { err: label + " 不能超过上限 " + hi + unit + "（当前 " + v + unit + "）" };
+      }
+      return { val: v };
+    }
+
+    const rDrv = readIntField("cfgDrivingSec", "行车中采集间隔", 10, 120, "秒");
+    const rPre = readIntField("cfgPreDriveSec", "预备快采间隔", 15, 180, "秒");
+    const rStb = readIntField("cfgStandbySec", "上电待命间隔", 20, 300, "秒");
+    const rChg = readIntField("cfgChargingSec", "充电中采样间隔", 60, 600, "秒");
+    const rPrk = readIntField("cfgParkedSec", "日间停车休眠间隔", 60, 1800, "秒");
+    const rNgt = readIntField("cfgNightParkedSec", "夜间静默休眠间隔", 120, 3600, "秒");
+    const rJit = readIntField("cfgJitterPct", "驻车随机抖动比例", 10, 35, "%");
+    const rFin = readIntField("cfgParkFinishMin", "挂P挡结单缓冲", 2, 60, "分钟");
+
+    let firstErr = rDrv.err || rPre.err || rStb.err || rChg.err || rPrk.err || rNgt.err || rJit.err || rFin.err || "";
+
+    if (!firstErr && rPre.val < rDrv.val) {
+      $("cfgPreDriveSec").classList.add("invalid");
+      firstErr = "⚠️ 预备快采间隔（" + rPre.val + "s）不能小于行车采集间隔（" + rDrv.val + "s）";
+    }
+    if (!firstErr && rStb.val < rPre.val) {
+      $("cfgStandbySec").classList.add("invalid");
+      firstErr = "⚠️ 上电待命间隔（" + rStb.val + "s）不能小于预备快采间隔（" + rPre.val + "s）";
+    }
+    if (!firstErr && rNgt.val < rPrk.val) {
+      $("cfgNightParkedSec").classList.add("invalid");
+      firstErr = "⚠️ 夜间静默间隔（" + rNgt.val + "s）不能小于日间停车间隔（" + rPrk.val + "s）";
+    }
+
+    const sMin = parseHhmmToMin($("cfgNightStart").value);
+    const eMin = parseHhmmToMin($("cfgNightEnd").value);
+    const spanMin = calcNightSpanMin(sMin, eMin);
+    if (!firstErr && (sMin < 0 || eMin < 0)) {
+      $("cfgNightStart").classList.add("invalid");
+      $("cfgNightEnd").classList.add("invalid");
+      firstErr = "夜间静默开始/结束时间格式无效";
+    }
+    if (!firstErr && spanMin < 180) {
+      $("cfgNightStart").classList.add("invalid");
+      $("cfgNightEnd").classList.add("invalid");
+      firstErr = "⚠️ 夜间静默时段跨度至少需 3 小时（当前仅 " + spanMin + " 分钟），禁止关闭夜间防风控保护";
+    }
+    if (!firstErr && spanMin > 720) {
+      $("cfgNightStart").classList.add("invalid");
+      $("cfgNightEnd").classList.add("invalid");
+      firstErr = "夜间静默时段跨度不能超过 12 小时（当前 " + spanMin + " 分钟）";
+    }
+
+    const useParked = rPrk.val || 90;
+    const useNight = rNgt.val || 180;
+    const useSpan = (spanMin >= 1 && spanMin <= 1439) ? spanMin : 270;
+    const estDaily = Math.round(((1440 - useSpan) * 60 / useParked) + (useSpan * 60 / useNight));
+    const badge = $("admCfgBudgetBadge");
+    badge.textContent = "预估静置 ~" + estDaily + " 次/天（上限 ≤1200）";
+    badge.className = "sp-pct" + (estDaily > 1200 ? " warn" : "");
+
+    if (!firstErr && estDaily > 1200) {
+      $("cfgParkedSec").classList.add("invalid");
+      $("cfgNightParkedSec").classList.add("invalid");
+      firstErr = "⚠️ 当前组合预估全天静置请求达 " + estDaily + " 次/天，超过防封红线 1200 次/天，请调大日间/夜间停车间隔";
+    }
+
+    const msgBox = $("admCfgValidationMsg");
+    const saveBtn = $("admCfgSaveBtn");
+    if (firstErr) {
+      msgBox.className = "cfg-status-msg err";
+      msgBox.textContent = firstErr;
+      saveBtn.disabled = true;
+      saveBtn.style.opacity = "0.45";
+      saveBtn.style.cursor = "not-allowed";
+      return null;
+    }
+
+    saveBtn.disabled = false;
+    saveBtn.style.opacity = "1";
+    saveBtn.style.cursor = "pointer";
+    msgBox.className = "cfg-status-msg ok";
+    if (showReadyHint !== false) {
+      const spanHrs = (Math.round((spanMin / 60) * 10) / 10);
+      msgBox.textContent = "✓ 参数符合防封安全规范（夜间降频 " + spanHrs + " 小时，预估全天静置约 " + estDaily + " 次），点击右侧保存立即生效。";
+    }
+    return {
+      driving_interval_sec: rDrv.val,
+      pre_drive_interval_sec: rPre.val,
+      standby_interval_sec: rStb.val,
+      charging_interval_sec: rChg.val,
+      parked_interval_sec: rPrk.val,
+      night_parked_interval_sec: rNgt.val,
+      night_start_hhmm: String($("cfgNightStart").value).trim(),
+      night_end_hhmm: String($("cfgNightEnd").value).trim(),
+      parked_jitter_pct: rJit.val,
+      park_finish_min: rFin.val
+    };
+  }
+
+  [
+    "cfgDrivingSec", "cfgPreDriveSec", "cfgStandbySec", "cfgChargingSec",
+    "cfgParkedSec", "cfgNightParkedSec", "cfgNightStart", "cfgNightEnd",
+    "cfgJitterPct", "cfgParkFinishMin"
+  ].forEach(id => {
+    const el = $(id);
+    if (el) {
+      el.addEventListener("input", () => validateAdminPollerCfgForm(true));
+      el.addEventListener("change", () => validateAdminPollerCfgForm(true));
+    }
+  });
+
+  $("admCfgSaveBtn").addEventListener("click", async () => {
+    const payload = validateAdminPollerCfgForm(true);
+    if (!payload) return;
+    const btn = $("admCfgSaveBtn");
+    const msgBox = $("admCfgValidationMsg");
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "保存中...";
+    try {
+      const res = await apiFetch("./api/poller/config", { method: "POST", json: payload });
+      if (res && res.config) {
+        renderAdminPollerCfgPanel(res.config);
+      }
+      msgBox.className = "cfg-status-msg ok";
+      msgBox.textContent = "✅ 已保存至数据库并立即唤醒新采集周期（容器重启或热更新后自动保留）！";
+      await reloadAllData(false);
+    } catch (err) {
+      msgBox.className = "cfg-status-msg err";
+      msgBox.textContent = "保存被拦截：" + err.message;
+    } finally {
+      btn.textContent = origTxt;
+      validateAdminPollerCfgForm(false);
+    }
+  });
+
+  $("admCfgResetBtn").addEventListener("click", async () => {
+    const msgBox = $("admCfgValidationMsg");
+    try {
+      const res = await apiFetch("./api/poller/config", { method: "POST", json: { reset_default: true } });
+      if (res && res.config) {
+        renderAdminPollerCfgPanel(res.config);
+      }
+      msgBox.className = "cfg-status-msg ok";
+      msgBox.textContent = "✅ 已恢复默认防封安全推荐参数并立即生效！";
+      await reloadAllData(false);
+    } catch (err) {
+      msgBox.className = "cfg-status-msg err";
+      msgBox.textContent = "恢复默认失败：" + err.message;
+    }
+  });
+
   async function openAdminModalAndRefresh() {
     $("adminModal").classList.add("open");
     try {
@@ -4068,6 +4353,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (st && st.live_vehicle !== undefined) liveVehicleData = st.live_vehicle;
       renderTopBar();
       renderAdminOtaPanel(st && st.ota);
+      renderAdminPollerCfgPanel(st && st.poller && st.poller.config);
       $("admOutput").textContent = JSON.stringify(redactStatusForAdminDisplay(st), null, 2);
     } catch (err) {
       $("admOutput").textContent = "获取失败：" + err.message;
@@ -4303,6 +4589,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     if (st && st.live_vehicle !== undefined) liveVehicleData = st.live_vehicle;
     renderTopBar();
     renderAdminOtaPanel(st && st.ota);
+    renderAdminPollerCfgPanel(st && st.poller && st.poller.config);
     $("admOutput").textContent = JSON.stringify(redactStatusForAdminDisplay(st), null, 2);
   });
   $("admPollOnce").addEventListener("click", async () => {

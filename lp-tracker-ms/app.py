@@ -34,7 +34,7 @@ from pydantic import BaseModel
 from db import TrackerDatabase, normalize_database_url
 from leap_client import LeapApiError
 from ota_updater import EXIT_CODE_OTA_RESTART, OtaUpdateManager
-from poller import BackgroundTrackPoller, PollerConfig
+from poller import BackgroundTrackPoller, PollerConfig, PollerConfigValidationError
 from service import (
     TRACKER_SERVICE_VERSION,
     TRACKER_SERVICE_VERSION_CODE,
@@ -328,6 +328,17 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
     def api_poller_control(req: PollerControlRequest) -> Dict[str, Any]:
         service.poller.set_paused(req.paused)
         return {"ok": True, "paused": service.poller.is_paused()}
+
+    @app.get("/api/poller/config", dependencies=[Depends(require_secret)])
+    def api_get_poller_config() -> Dict[str, Any]:
+        return service.get_poller_config()
+
+    @app.post("/api/poller/config", dependencies=[Depends(require_secret)])
+    def api_update_poller_config(payload: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return service.update_poller_config(payload)
+        except PollerConfigValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/poller/boost", dependencies=[Depends(require_secret)])
     def api_poller_boost(req: PollerBoostRequest) -> Dict[str, Any]:

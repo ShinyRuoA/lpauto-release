@@ -1,23 +1,23 @@
 {
-  "latestVersion": "6.4.2",
-  "latestVersionCode": 6004002,
+  "latestVersion": "6.4.3",
+  "latestVersionCode": 6004003,
   "requiresDockerRebuild": false,
-  "summary": "支持多平台容器通用部署、跨实例历史行程幂等迁移与标准 OkHttp 1.23.08 协议采集",
+  "summary": "Web 工作台新增动态采集频率与夜间时段可视化设置（内置单参数硬下限、强制随机抖动与全天请求总量防封红线）",
   "highlights": [
-    "支持跨实例历史行程与轨迹点幂等导入迁移（完整保留增程油量、分项能耗、电压电流与地名）",
-    "恢复标准 OkHttp 协议头与 1.23.08 协议版本对齐，改善网关非 2xx 脱敏诊断标签",
-    "修正远端 CDN 清单缓存落后时的状态提示，并新增自建 NAS / 云服务器通用 Docker Compose 部署支持"
+    "Web 运维管理面板支持动态修改行车/预备/待命/充电/驻车间隔与夜间静默时段，写入数据库秒级热生效",
+    "内置四重防封控硬性安全红线（单参数最低安全间隔、强制随机抖动 ≥10%、夜间静默 ≥3h、24h 静置请求 ≤1200 次），低于安全值前后端硬拦截禁止保存",
+    "支持跨实例历史行程归档迁移、通用 Docker Compose 部署与标准 OkHttp 1.23.08 协议采集"
   ],
   "files": {
-    "app.py": "7a7e9e6444e63119d2e52a04935d46ce6c7fdaa888ddd4486223dfe20c0429d2",
+    "app.py": "7dbb86ad04f2ecc7654bc7c1a1e61daa8ad9eee338c6b9da25aa5be84e4cb52f",
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
     "db.py": "89fdab85faa24e462bb6fea609adf790ec0c8686749d3cb1950d8c5126d2a461",
     "guide.html": "2f4feb615a6239c1ee49a297bbd0ee7b5a5f14b271098fa34f82360112d4ba49",
     "leap_client.py": "6ced5fe851cf3e98edc2197203148f6352f0e5c7f270ed50756adeaa609be954",
     "ota_updater.py": "807211230e286449817713b47209b8467479e65a63e5d4d7a36dcc7a75256ad2",
-    "poller.py": "5d84b71fae1fa6897e417c0ca53fd5cff668883da935059f7649ead30755f302",
+    "poller.py": "768c06c2c2faefd0509862c4e3a411efb2235989cdb27216fedc48c6b9b7fdba",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "e926bf3345ef40bb46223fc91b46331e7398c96050bea19161300b3556570f64",
-    "web_ui.py": "075a5ff28ac184bc795400308e7f96232b09c201b47133f8acd6f426a71f7b3a"
+    "service.py": "25a343303b0692dfb8f9d17d279fcc5862da8a8c47af53e06d6ad3fd4c9df005",
+    "web_ui.py": "b4bdd6231976841b00de93bbf2ccfd480e94e30fdecb13a146e693cb03d85063"
   }
 }

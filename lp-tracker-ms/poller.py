@@ -84,6 +84,66 @@ def export_energy_slices(buckets: Dict[int, List[float]], max_buckets: int = 288
     return out
 
 
+POLLER_DYNAMIC_CONFIG_META_KEY = "poller_dynamic_config_json"
+MAX_SAFE_DAILY_IDLE_REQUESTS = 1200
+
+POLLER_SAFETY_LIMITS: Dict[str, Any] = {
+    "driving_interval_sec": {"min": 10, "max": 120, "default": 15},
+    "pre_drive_interval_sec": {"min": 15, "max": 180, "default": 20},
+    "standby_interval_sec": {"min": 20, "max": 300, "default": 30},
+    "charging_interval_sec": {"min": 60, "max": 600, "default": 90},
+    "parked_interval_sec": {"min": 60, "max": 1800, "default": 90},
+    "night_parked_interval_sec": {"min": 120, "max": 3600, "default": 180},
+    "night_span_minutes": {"min": 180, "max": 720, "default_start": "00:30", "default_end": "05:00"},
+    "parked_jitter_pct": {"min": 10, "max": 35, "default": 15},
+    "park_finish_min": {"min": 2, "max": 60, "default": 30},
+    "max_daily_idle_requests": MAX_SAFE_DAILY_IDLE_REQUESTS,
+}
+
+
+class PollerConfigValidationError(ValueError):
+    """当用户提交的采集频率或静默时段低于防封控安全底线时抛出（前后端双层硬拒绝）。"""
+
+
+def format_minute_to_hhmm(minute_of_day: int) -> str:
+    safe_min = max(0, min(1439, int(minute_of_day)))
+    return f"{safe_min // 60:02d}:{safe_min % 60:02d}"
+
+
+def parse_hhmm_to_minute(raw: Any, field_label: str) -> int:
+    if not isinstance(raw, str):
+        raise PollerConfigValidationError(f"{field_label} 格式无效，请使用 HH:MM（如 00:30）")
+    m = re.match(r"^(\d{1,2}):(\d{2})$", raw.strip())
+    if not m:
+        raise PollerConfigValidationError(f"{field_label} 格式无效，请使用 HH:MM（如 00:30）")
+    hh = int(m.group(1))
+    mm = int(m.group(2))
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        raise PollerConfigValidationError(f"{field_label} 超出有效时间范围（00:00 ~ 23:59）")
+    return hh * 60 + mm
+
+
+def compute_night_span_minutes(start_min: int, end_min: int) -> int:
+    if start_min == end_min:
+        return 0
+    if end_min > start_min:
+        return end_min - start_min
+    return (1440 - start_min) + end_min
+
+
+def estimate_daily_idle_requests(
+    parked_interval_sec: int,
+    night_parked_interval_sec: int,
+    night_span_min: int,
+) -> int:
+    safe_parked = max(1, int(parked_interval_sec))
+    safe_night = max(1, int(night_parked_interval_sec))
+    safe_span = max(0, min(1440, int(night_span_min)))
+    night_sec = safe_span * 60.0
+    day_sec = (1440 - safe_span) * 60.0
+    return int(round((day_sec / safe_parked) + (night_sec / safe_night)))
+
+
 @dataclass
 class PollerConfig:
     driving_interval_sec: int = 15
@@ -125,16 +185,160 @@ class PollerConfig:
             return max(low, min(high, val))
 
         return cls(
-            driving_interval_sec=_env_int("POLL_DRIVING_SEC", 15, 5, 120),
-            pre_drive_interval_sec=_env_int("POLL_PRE_DRIVE_SEC", 20, 10, 120),
-            standby_interval_sec=_env_int("POLL_STANDBY_SEC", 30, 10, 300),
-            charging_interval_sec=_env_int("POLL_CHARGING_SEC", 90, 30, 600),
-            parked_interval_sec=_env_int("POLL_PARKED_SEC", 90, 30, 1800),
-            night_parked_interval_sec=_env_int("POLL_NIGHT_PARKED_SEC", 180, 60, 3600),
-            parked_jitter_ratio=_env_float("POLL_JITTER_RATIO", 0.15, 0.0, 0.40),
+            driving_interval_sec=_env_int("POLL_DRIVING_SEC", 15, 10, 120),
+            pre_drive_interval_sec=_env_int("POLL_PRE_DRIVE_SEC", 20, 15, 180),
+            standby_interval_sec=_env_int("POLL_STANDBY_SEC", 30, 20, 300),
+            charging_interval_sec=_env_int("POLL_CHARGING_SEC", 90, 60, 600),
+            parked_interval_sec=_env_int("POLL_PARKED_SEC", 90, 60, 1800),
+            night_parked_interval_sec=_env_int("POLL_NIGHT_PARKED_SEC", 180, 120, 3600),
+            parked_jitter_ratio=_env_float("POLL_JITTER_RATIO", 0.15, 0.10, 0.35),
             boost_duration_sec=_env_int("POLL_BOOST_DURATION_SEC", 300, 60, 600),
-            park_finish_sec=_env_int("PARK_FINISH_SEC", 1800, 30, 7200),
+            park_finish_sec=_env_int("PARK_FINISH_SEC", 1800, 120, 3600),
         )
+
+    def to_admin_dict(self, source: str = "default") -> Dict[str, Any]:
+        night_start = format_minute_to_hhmm(self.night_start_minute)
+        night_end = format_minute_to_hhmm(self.night_end_minute)
+        night_span = compute_night_span_minutes(self.night_start_minute, self.night_end_minute)
+        est_daily = estimate_daily_idle_requests(
+            self.parked_interval_sec,
+            self.night_parked_interval_sec,
+            night_span,
+        )
+        return {
+            "driving_interval_sec": self.driving_interval_sec,
+            "pre_drive_interval_sec": self.pre_drive_interval_sec,
+            "standby_interval_sec": self.standby_interval_sec,
+            "charging_interval_sec": self.charging_interval_sec,
+            "parked_interval_sec": self.parked_interval_sec,
+            "night_parked_interval_sec": self.night_parked_interval_sec,
+            "night_start_hhmm": night_start,
+            "night_end_hhmm": night_end,
+            "night_window_shanghai": f"{night_start}-{night_end}",
+            "night_span_minutes": night_span,
+            "parked_jitter_ratio": round(self.parked_jitter_ratio, 2),
+            "parked_jitter_pct": int(round(self.parked_jitter_ratio * 100)),
+            "boost_duration_sec": self.boost_duration_sec,
+            "park_finish_sec": self.park_finish_sec,
+            "park_finish_min": int(round(self.park_finish_sec / 60.0)),
+            "estimated_daily_idle_requests": est_daily,
+            "max_daily_idle_requests": MAX_SAFE_DAILY_IDLE_REQUESTS,
+            "config_source": source,
+            "limits": POLLER_SAFETY_LIMITS,
+        }
+
+
+def validate_and_build_dynamic_poller_config(
+    payload: Dict[str, Any],
+    base: Optional[PollerConfig] = None,
+) -> PollerConfig:
+    """严格校验动态采集频率与时段参数：任何低于防封安全底线的取值直接抛出 PollerConfigValidationError，绝不静默截断或落库。"""
+    if not isinstance(payload, dict):
+        raise PollerConfigValidationError("无效的配置载荷，必须为 JSON 对象")
+    seed = base or PollerConfig.from_env()
+
+    def _req_int(key: str, label: str, lo: int, hi: int, fallback: int, unit: str = "秒") -> int:
+        raw = payload.get(key, fallback)
+        if isinstance(raw, bool) or raw is None or str(raw).strip() == "":
+            raise PollerConfigValidationError(f"{label} 不能为空，安全范围为 {lo} ~ {hi} {unit}")
+        try:
+            if isinstance(raw, float) and not raw.is_integer():
+                raise ValueError("non-integer float")
+            val = int(str(raw).strip())
+        except ValueError as exc:
+            raise PollerConfigValidationError(f"{label} 必须为整数（安全范围 {lo} ~ {hi} {unit}）") from exc
+        if val < lo:
+            raise PollerConfigValidationError(f"{label} 不能低于安全下限 {lo} {unit}（当前输入 {val} {unit}，过低易触发零跑风控封禁）")
+        if val > hi:
+            raise PollerConfigValidationError(f"{label} 不能超过上限 {hi} {unit}（当前输入 {val} {unit}）")
+        return val
+
+    driving = _req_int("driving_interval_sec", "行车中采集间隔", 10, 120, seed.driving_interval_sec)
+    pre_drive = _req_int("pre_drive_interval_sec", "解锁/开门/开空调预备间隔", 15, 180, seed.pre_drive_interval_sec)
+    standby = _req_int("standby_interval_sec", "上电待命/停稳缓冲间隔", 20, 300, seed.standby_interval_sec)
+    charging = _req_int("charging_interval_sec", "充电中采样间隔", 60, 600, seed.charging_interval_sec)
+    parked = _req_int("parked_interval_sec", "日间停车休眠间隔", 60, 1800, seed.parked_interval_sec)
+    night_parked = _req_int("night_parked_interval_sec", "夜间静默休眠间隔", 120, 3600, seed.night_parked_interval_sec)
+
+    if pre_drive < driving:
+        raise PollerConfigValidationError(
+            f"预备快采间隔（{pre_drive} 秒）不能小于行车中采集间隔（{driving} 秒）"
+        )
+    if standby < pre_drive:
+        raise PollerConfigValidationError(
+            f"上电待命间隔（{standby} 秒）不能小于预备快采间隔（{pre_drive} 秒）"
+        )
+    if night_parked < parked:
+        raise PollerConfigValidationError(
+            f"夜间静默间隔（{night_parked} 秒）不能小于日间停车休眠间隔（{parked} 秒）"
+        )
+
+    start_hhmm = payload.get("night_start_hhmm", format_minute_to_hhmm(seed.night_start_minute))
+    end_hhmm = payload.get("night_end_hhmm", format_minute_to_hhmm(seed.night_end_minute))
+    night_start_min = parse_hhmm_to_minute(start_hhmm, "夜间静默开始时间")
+    night_end_min = parse_hhmm_to_minute(end_hhmm, "夜间静默结束时间")
+    night_span = compute_night_span_minutes(night_start_min, night_end_min)
+    if night_span < 180:
+        raise PollerConfigValidationError(
+            f"夜间静默时段跨度至少需要 3 小时（180 分钟，当前仅 {night_span} 分钟），禁止关闭夜间防风控降频保护"
+        )
+    if night_span > 720:
+        raise PollerConfigValidationError(
+            f"夜间静默时段跨度不能超过 12 小时（当前 {night_span} 分钟）"
+        )
+
+    if "parked_jitter_pct" in payload:
+        jitter_pct = _req_int("parked_jitter_pct", "驻车随机抖动比例", 10, 35, int(round(seed.parked_jitter_ratio * 100)), unit="%")
+        jitter_ratio = round(jitter_pct / 100.0, 2)
+    elif "parked_jitter_ratio" in payload:
+        raw_jr = payload.get("parked_jitter_ratio")
+        if isinstance(raw_jr, bool) or raw_jr is None:
+            raise PollerConfigValidationError("驻车随机抖动比例无效（安全范围 10% ~ 35%）")
+        try:
+            jr_f = float(raw_jr)
+        except (TypeError, ValueError) as exc:
+            raise PollerConfigValidationError("驻车随机抖动比例必须为数值（安全范围 10% ~ 35%）") from exc
+        if jr_f < 0.0999:
+            raise PollerConfigValidationError("驻车随机抖动比例不能低于安全下限 10%（禁止设为 0 关闭随机抖动）")
+        if jr_f > 0.3501:
+            raise PollerConfigValidationError("驻车随机抖动比例不能超过 35%")
+        jitter_ratio = round(jr_f, 2)
+    else:
+        jitter_ratio = max(0.10, min(0.35, round(seed.parked_jitter_ratio, 2)))
+
+    if "park_finish_min" in payload and "park_finish_sec" not in payload:
+        finish_min = _req_int("park_finish_min", "挂 P 挡未锁车结单缓冲时长", 2, 60, max(2, min(60, int(round(seed.park_finish_sec / 60.0)))), unit="分钟")
+        park_finish_sec = finish_min * 60
+    else:
+        park_finish_sec = _req_int("park_finish_sec", "挂 P 挡未锁车结单缓冲时长", 120, 3600, max(120, min(3600, seed.park_finish_sec)), unit="秒")
+
+    est_daily = estimate_daily_idle_requests(parked, night_parked, night_span)
+    if est_daily > MAX_SAFE_DAILY_IDLE_REQUESTS:
+        raise PollerConfigValidationError(
+            f"当前参数组合预估全天静置请求达 {est_daily} 次/天，超过防封安全上限 {MAX_SAFE_DAILY_IDLE_REQUESTS} 次/天，请调大日间/夜间停车间隔或延长夜间时段"
+        )
+
+    return PollerConfig(
+        driving_interval_sec=driving,
+        pre_drive_interval_sec=pre_drive,
+        standby_interval_sec=standby,
+        charging_interval_sec=charging,
+        parked_interval_sec=parked,
+        night_parked_interval_sec=night_parked,
+        night_start_minute=night_start_min,
+        night_end_minute=night_end_min,
+        parked_jitter_ratio=jitter_ratio,
+        boost_duration_sec=seed.boost_duration_sec,
+        park_finish_sec=park_finish_sec,
+        ac_pre_drive_max_ms=seed.ac_pre_drive_max_ms,
+        min_move_meters=seed.min_move_meters,
+        stationary_heartbeat_ms=seed.stationary_heartbeat_ms,
+        max_jump_km=seed.max_jump_km,
+        max_jump_window_ms=seed.max_jump_window_ms,
+        max_plausible_speed_kmh=seed.max_plausible_speed_kmh,
+        start_point_max_age_ms=seed.start_point_max_age_ms,
+        start_ts_max_gap_ms=seed.start_ts_max_gap_ms,
+    )
 
 
 def is_night_quiet_window(ts_ms: int, config: PollerConfig) -> bool:
@@ -1775,7 +1979,23 @@ class BackgroundTrackPoller:
         rand_fn: Optional[Callable[[], float]] = None,
     ):
         self.db = db
-        self.config = config or PollerConfig.from_env()
+        self._config_source: str = "default"
+        if config is not None:
+            self.config = config
+        else:
+            base_env_cfg = PollerConfig.from_env()
+            loaded_cfg = base_env_cfg
+            try:
+                raw_saved = self.db.get_meta(POLLER_DYNAMIC_CONFIG_META_KEY, "").strip()
+                if raw_saved:
+                    parsed_saved = json.loads(raw_saved)
+                    if isinstance(parsed_saved, dict):
+                        loaded_cfg = validate_and_build_dynamic_poller_config(parsed_saved, base=base_env_cfg)
+                        self._config_source = "custom"
+            except Exception:
+                loaded_cfg = base_env_cfg
+                self._config_source = "default"
+            self.config = loaded_cfg
         self.processor = TripSegmentProcessor(db, self.config)
         self._client_factory = client_factory
         self._rand_fn = rand_fn
@@ -2361,6 +2581,50 @@ class BackgroundTrackPoller:
             "tires_kpa": tires_dict,
         }
 
+    def get_config_snapshot(self) -> Dict[str, Any]:
+        return self.config.to_admin_dict(source=self._config_source)
+
+    def update_dynamic_config(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """校验并持久化 Web 动态采集频率与时段配置，校验通过后毫秒级热更新内存状态机并立即唤醒按新周期调度。"""
+        new_cfg = validate_and_build_dynamic_poller_config(payload, base=self.config)
+        persisted_obj = {
+            "driving_interval_sec": new_cfg.driving_interval_sec,
+            "pre_drive_interval_sec": new_cfg.pre_drive_interval_sec,
+            "standby_interval_sec": new_cfg.standby_interval_sec,
+            "charging_interval_sec": new_cfg.charging_interval_sec,
+            "parked_interval_sec": new_cfg.parked_interval_sec,
+            "night_parked_interval_sec": new_cfg.night_parked_interval_sec,
+            "night_start_hhmm": format_minute_to_hhmm(new_cfg.night_start_minute),
+            "night_end_hhmm": format_minute_to_hhmm(new_cfg.night_end_minute),
+            "parked_jitter_pct": int(round(new_cfg.parked_jitter_ratio * 100)),
+            "park_finish_sec": new_cfg.park_finish_sec,
+        }
+        self.db.set_meta(POLLER_DYNAMIC_CONFIG_META_KEY, json.dumps(persisted_obj, ensure_ascii=False))
+        with self._op_lock:
+            self.config = new_cfg
+            self.processor.config = new_cfg
+            self._config_source = "custom"
+            self.next_interval_sec = resolve_parked_interval_sec(now_ms(), new_cfg)
+        self.record_system_diag_event(
+            "POLLER_CFG_UPDATED",
+            f"drv={new_cfg.driving_interval_sec}s,day={new_cfg.parked_interval_sec}s,night={new_cfg.night_parked_interval_sec}s({persisted_obj['night_start_hhmm']}-{persisted_obj['night_end_hhmm']})",
+        )
+        self.wake()
+        return self.get_config_snapshot()
+
+    def reset_dynamic_config(self) -> Dict[str, Any]:
+        """清除自定义动态配置并立即恢复经过防封校验的默认推荐参数。"""
+        default_cfg = PollerConfig.from_env()
+        self.db.set_meta(POLLER_DYNAMIC_CONFIG_META_KEY, "")
+        with self._op_lock:
+            self.config = default_cfg
+            self.processor.config = default_cfg
+            self._config_source = "default"
+            self.next_interval_sec = resolve_parked_interval_sec(now_ms(), default_cfg)
+        self.record_system_diag_event("POLLER_CFG_RESET", "restored_safe_defaults")
+        self.wake()
+        return self.get_config_snapshot()
+
     def status_snapshot(self) -> Dict[str, Any]:
         return {
             "running": bool(self._thread and self._thread.is_alive()),
@@ -2373,15 +2637,5 @@ class BackgroundTrackPoller:
             "consecutive_errors": self.consecutive_errors,
             "last_error": self.last_error,
             "last_result": self.last_result,
-            "config": {
-                "driving_interval_sec": self.config.driving_interval_sec,
-                "pre_drive_interval_sec": self.config.pre_drive_interval_sec,
-                "standby_interval_sec": self.config.standby_interval_sec,
-                "parked_interval_sec": self.config.parked_interval_sec,
-                "night_parked_interval_sec": self.config.night_parked_interval_sec,
-                "night_window_shanghai": f"{self.config.night_start_minute // 60:02d}:{self.config.night_start_minute % 60:02d}-{self.config.night_end_minute // 60:02d}:{self.config.night_end_minute % 60:02d}",
-                "parked_jitter_ratio": self.config.parked_jitter_ratio,
-                "boost_duration_sec": self.config.boost_duration_sec,
-                "park_finish_sec": self.config.park_finish_sec,
-            },
+            "config": self.get_config_snapshot(),
         }

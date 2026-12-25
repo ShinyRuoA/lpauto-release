@@ -12,10 +12,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from db import TrackerDatabase
 from leap_client import LeapClient, LeapSession
 from ota_updater import OtaUpdateManager
-from poller import BackgroundTrackPoller
+from poller import BackgroundTrackPoller, PollerConfigValidationError
 
-TRACKER_SERVICE_VERSION = "6.4.2"
-TRACKER_SERVICE_VERSION_CODE = 6_004_002
+TRACKER_SERVICE_VERSION = "6.4.3"
+TRACKER_SERVICE_VERSION_CODE = 6_004_003
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
@@ -198,6 +198,16 @@ class TrackerService:
         if self.ota_manager is None:
             return {**self.get_ota_status(), "ok": False, "error": "当前实例未启用热更新器"}
         return {"ok": True, **self.ota_manager.set_auto_update_enabled(enabled)}
+
+    def get_poller_config(self) -> Dict[str, Any]:
+        return {"ok": True, "config": self.poller.get_config_snapshot()}
+
+    def update_poller_config(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if isinstance(payload, dict) and payload.get("reset_default") is True:
+            cfg = self.poller.reset_dynamic_config()
+            return {"ok": True, "reset": True, "config": cfg}
+        cfg = self.poller.update_dynamic_config(payload)
+        return {"ok": True, "reset": False, "config": cfg}
 
     def get_status(self) -> Dict[str, Any]:
         session = self.db.load_session()
