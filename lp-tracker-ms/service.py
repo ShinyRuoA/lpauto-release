@@ -15,8 +15,8 @@ from leap_client import LeapClient, LeapSession
 from ota_updater import OtaUpdateManager
 from poller import BackgroundTrackPoller, PollerConfigValidationError
 
-TRACKER_SERVICE_VERSION = "6.4.7"
-TRACKER_SERVICE_VERSION_CODE = 6_004_007
+TRACKER_SERVICE_VERSION = "6.4.8"
+TRACKER_SERVICE_VERSION_CODE = 6_004_008
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
@@ -639,6 +639,7 @@ class TrackerService:
             "JUMP_MAX_DIST",
             "JUMP_HIGH_SPEED",
             "API_ERROR",
+            "WAF_CIRCUIT_BREAKER",
             "CONTAINER_BOOT",
             "START_NO_GPS",
             "PARK_DRIFT_FILTERED",
@@ -666,14 +667,15 @@ class TrackerService:
                     appended_cnt += 1
             if rc in ("NO_GPS_COORD", "STS_BACKWARD", "JUMP_MAX_DIST", "JUMP_HIGH_SPEED", "START_NO_GPS"):
                 rejected_cnt += 1
-            if act == "api_error" or rc == "API_ERROR":
+            if act == "api_error" or rc in ("API_ERROR", "WAF_CIRCUIT_BREAKER"):
                 api_err_cnt += 1
 
+            is_sleep_idle = act == "parked_idle"
             is_abnormal = (
                 rc in abnormal_reasons
                 or act in boundary_actions
-                or (gap_val is not None and gap_val > 240.0)
-                or (sts_lag_sec is not None and abs(sts_lag_sec) > 180.0)
+                or (not is_sleep_idle and gap_val is not None and gap_val > 240.0)
+                or (not is_sleep_idle and sts_lag_sec is not None and abs(sts_lag_sec) > 180.0)
             )
             if abnormal_only and not is_abnormal:
                 continue

@@ -2348,10 +2348,11 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const poller = (statusData && statusData.poller) || {};
     const sess = (statusData && statusData.session) || {};
     const paused = !!poller.paused;
-    $("pollerDot").className = "status-dot" + (paused ? " paused" : "");
+    const wafCooling = !!poller.waf_circuit_open;
+    $("pollerDot").className = "status-dot" + ((paused || wafCooling) ? " paused" : "");
     const car = sess.car_type ? (" · " + sess.car_type) : "";
     const ver = (statusData && statusData.server_version) ? (" · v" + statusData.server_version) : "";
-    const role = !sess.logged_in ? "待同步凭据" : (paused ? "已暂停" : "采集中");
+    const role = !sess.logged_in ? "待同步凭据" : (paused ? "已暂停" : (wafCooling ? "WAF避险冷却中" : "采集中"));
     $("roleBadge").textContent = role + car + ver;
 
     renderLiveVehicleTopBar();
@@ -4433,7 +4434,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   let latestDiagReportText = "";
 
   function classifyDiagTagClass(act, rc) {
-    if (act === "api_error" || rc === "API_ERROR") return "dg-err";
+    if (act === "api_error" || rc === "API_ERROR" || rc === "WAF_CIRCUIT_BREAKER") return "dg-err";
     if (rc === "NO_GPS_COORD" || rc === "STS_BACKWARD" || rc === "JUMP_MAX_DIST" || rc === "JUMP_HIGH_SPEED" || rc === "START_NO_GPS" || rc === "PARK_DRIFT_FILTERED") return "dg-warn";
     if (act === "pre_drive_ready" || act === "parked_boost" || act === "boost_wake") return "dg-pre";
     if (act === "trip_started" || act === "point_recorded" || act === "trip_completed") return "dg-good";

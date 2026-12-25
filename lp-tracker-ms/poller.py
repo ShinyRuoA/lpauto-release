@@ -401,6 +401,14 @@ def is_location_jump(
     return False
 
 
+DEEP_SLEEP_THRESHOLD_MS = 60 * 60 * 1000  # 锁车下电且车机 sts 连续冻结满 1 小时进入一级深度休眠
+ULTRA_DEEP_SLEEP_THRESHOLD_MS = 6 * 60 * 60 * 1000  # 锁车下电且车机 sts 连续冻结满 6 小时进入二级超深休眠
+DEEP_SLEEP_DAY_SEC = 300  # 日间一级深度休眠：5 分钟
+DEEP_SLEEP_NIGHT_SEC = 600  # 夜间一级深度休眠：10 分钟
+ULTRA_DEEP_SLEEP_DAY_SEC = 420  # 日间二级超深休眠：7 分钟
+ULTRA_DEEP_SLEEP_NIGHT_SEC = 900  # 夜间二级超深休眠：15 分钟
+
+
 class TripSegmentProcessor:
     """无网络依赖的纯轨迹切分与写库处理器（便于独立单元测试）。"""
 
@@ -420,6 +428,7 @@ class TripSegmentProcessor:
         self._checked_cooldown_meta_vins: set[str] = set()
         self._pre_drive_until_ms_by_vin: Dict[str, int] = {}
         self._ac_on_since_ms_by_vin: Dict[str, int] = {}
+        self._frozen_sts_by_vin: Dict[str, Tuple[int, int]] = {}
         self._boost_until_ms: int = 0
 
     def latest_sample(self, vin: Optional[str] = None) -> Optional[TelemetrySample]:
@@ -436,7 +445,52 @@ class TripSegmentProcessor:
         self._last_sample_by_vin.clear()
         self._pre_drive_until_ms_by_vin.clear()
         self._ac_on_since_ms_by_vin.clear()
+        self._frozen_sts_by_vin.clear()
         self._boost_until_ms = 0
+
+    def _resolve_parked_idle_schedule(
+        self,
+        sample: TelemetrySample,
+    ) -> Tuple[int, str, str]:
+        """根据车机 T-Box 时间戳 (sts) 是否长期冻结判定深度休眠态，阶梯降频减少 ~70% 无效空刷以防云机房出口触发零跑 WAF 风控。"""
+        vin = sample.vin
+        is_night = is_night_quiet_window(sample.received_at_ms, self.config)
+        base_sec = resolve_parked_interval_sec(sample.received_at_ms, self.config)
+        base_reason = "NIGHT_QUIET_180S" if is_night else "DAY_IDLE_90S"
+
+        eligible = (
+            bool(vin)
+            and sample.locked is not False
+            and sample.vehicle_state != 1
+            and sample.charge_state != 1
+            and sample.ac_on is not True
+            and not sample.open_doors
+            and sample.ts_ms > 0
+            and sample.received_at_ms > 0
+        )
+        if not eligible:
+            self._frozen_sts_by_vin.pop(vin, None)
+            return base_sec, base_reason, ""
+
+        rec_frozen = self._frozen_sts_by_vin.get(vin)
+        if rec_frozen is not None and rec_frozen[0] == sample.ts_ms:
+            observed_frozen_ms = max(0, sample.received_at_ms - rec_frozen[1])
+            sts_lag_ms = max(0, sample.received_at_ms - sample.ts_ms)
+            # 已连续至少两拍确认车机 sts 真实冻结未刷新，取实测冻结时长与 sts 滞后时长较大值（重启后第 2 拍即可恢复深睡阶梯）
+            asleep_ms = max(observed_frozen_ms, sts_lag_ms)
+        else:
+            self._frozen_sts_by_vin[vin] = (sample.ts_ms, sample.received_at_ms)
+            asleep_ms = 0
+
+        if asleep_ms >= ULTRA_DEEP_SLEEP_THRESHOLD_MS:
+            target = max(base_sec, ULTRA_DEEP_SLEEP_NIGHT_SEC if is_night else ULTRA_DEEP_SLEEP_DAY_SEC)
+            rc = "NIGHT_DEEP_SLEEP_900S" if is_night else "DEEP_SLEEP_420S"
+            return target, rc, f"sts_frozen={int(asleep_ms // 60_000)}m"
+        if asleep_ms >= DEEP_SLEEP_THRESHOLD_MS:
+            target = max(base_sec, DEEP_SLEEP_NIGHT_SEC if is_night else DEEP_SLEEP_DAY_SEC)
+            rc = "NIGHT_DEEP_SLEEP_600S" if is_night else "DEEP_SLEEP_300S"
+            return target, rc, f"sts_frozen={int(asleep_ms // 60_000)}m"
+        return base_sec, base_reason, ""
 
     def _clear_parked_cooldown_snapshot(self, vin: str) -> None:
         self._parked_since_by_vin.pop(vin, None)
@@ -1314,9 +1368,12 @@ class TripSegmentProcessor:
                     next_interval = self.config.standby_interval_sec
                 else:
                     action = "parked_idle"
-                    is_night = is_night_quiet_window(sample.received_at_ms, self.config)
-                    reason_code = "NIGHT_QUIET_180S" if is_night else "DAY_IDLE_90S"
-                    next_interval = resolve_parked_interval_sec(sample.received_at_ms, self.config)
+                    next_interval, reason_code, sleep_note = self._resolve_parked_idle_schedule(sample)
+                    if sleep_note and not diag_note:
+                        diag_note = sleep_note
+
+        if action != "parked_idle":
+            self._frozen_sts_by_vin.pop(vin, None)
 
         self._ensure_runtime_watches_resumed(vin, event_res_ts, sample.mileage_km, sample.charge_state)
         self._observe_charge_sample(sample, prev_sample, effective_driving)
@@ -2015,6 +2072,7 @@ class BackgroundTrackPoller:
         self.last_result: Dict[str, Any] = {}
         self.last_error: str = ""
         self.consecutive_errors: int = 0
+        self.consecutive_waf_blocks: int = 0
         self.next_interval_sec: int = self.config.parked_interval_sec
         self._last_boost_reason: str = ""
         self._geo_lock = threading.Lock()
@@ -2158,6 +2216,7 @@ class BackgroundTrackPoller:
         self.db.set_meta("poller_paused", "1" if paused else "0")
         if not paused:
             self.consecutive_errors = 0
+            self.consecutive_waf_blocks = 0
             self.wake()
 
     def wake(self) -> None:
@@ -2182,6 +2241,16 @@ class BackgroundTrackPoller:
                 "woke": False,
             }
         cur_ms = now_ms()
+        if self.consecutive_waf_blocks >= 3 and (cur_ms - self.last_poll_ms) < (self.next_interval_sec * 1000):
+            return {
+                "ok": True,
+                "paused": False,
+                "waf_circuit_open": True,
+                "boost_active": False,
+                "boost_remaining_sec": 0,
+                "interval_sec": self.next_interval_sec,
+                "woke": False,
+            }
         until_ms = self.processor.activate_boost(duration_sec=duration_sec, now_epoch_ms=cur_ms)
         self._last_boost_reason = str(reason or "app_open").strip()[:32]
         woke = False
@@ -2257,6 +2326,7 @@ class BackgroundTrackPoller:
                 self.last_result = result
                 self.last_error = ""
                 self.consecutive_errors = 0
+                self.consecutive_waf_blocks = 0
                 self.next_interval_sec = scheduled_interval
                 self._record_diag_event(
                     {
@@ -2288,7 +2358,28 @@ class BackgroundTrackPoller:
                 self.last_poll_ms = err_ts
                 self.consecutive_errors += 1
                 self.last_error = str(exc)
-                backoff = min(300, 30 * (2 ** min(self.consecutive_errors - 1, 3)))
+                err_low = self.last_error.lower()
+                is_waf_block = exc.http_status == 405 or (
+                    exc.http_status == 403 and ("aliyun_waf" in err_low or "waf" in err_low)
+                )
+                if is_waf_block:
+                    self.consecutive_waf_blocks += 1
+                    if self.consecutive_waf_blocks == 1:
+                        backoff = 120
+                        err_reason = "API_ERROR"
+                    elif self.consecutive_waf_blocks == 2:
+                        backoff = 300
+                        err_reason = "API_ERROR"
+                    elif self.consecutive_waf_blocks == 3:
+                        backoff = apply_poll_jitter(1800, 0.15, rand_fn=self._rand_fn)
+                        err_reason = "WAF_CIRCUIT_BREAKER"
+                    else:
+                        backoff = apply_poll_jitter(3600, 0.15, rand_fn=self._rand_fn)
+                        err_reason = "WAF_CIRCUIT_BREAKER"
+                else:
+                    self.consecutive_waf_blocks = 0
+                    backoff = min(300, 30 * (2 ** min(self.consecutive_errors - 1, 3)))
+                    err_reason = "API_ERROR"
                 self.next_interval_sec = backoff
                 cur_act = self.db.get_active_trip(session.selected_vin)
                 self._record_diag_event(
@@ -2298,7 +2389,7 @@ class BackgroundTrackPoller:
                         "sts_ts_ms": None,
                         "trip_id": cur_act.get("id") if cur_act else None,
                         "action": "api_error",
-                        "reason_code": "API_ERROR",
+                        "reason_code": err_reason,
                         "has_gps": 0,
                         "next_wait_sec": backoff,
                         "note": f"err={self.last_error[:120]}",
@@ -2650,6 +2741,8 @@ class BackgroundTrackPoller:
             "boost_remaining_sec": self.processor.boost_remaining_sec(),
             "last_boost_reason": self._last_boost_reason,
             "consecutive_errors": self.consecutive_errors,
+            "consecutive_waf_blocks": self.consecutive_waf_blocks,
+            "waf_circuit_open": self.consecutive_waf_blocks >= 3,
             "last_error": self.last_error,
             "last_result": self.last_result,
             "config": self.get_config_snapshot(),
