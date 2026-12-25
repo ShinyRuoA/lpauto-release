@@ -4201,6 +4201,26 @@ class TrackerDatabase:
 
         return self._run_with_retry(_exec)
 
+    def clear_diag_logs(self, vin: Optional[str] = None) -> int:
+        """清空持久化的采集诊断日志表（绝不影响任何行程、轨迹点、账单或登录会话）。"""
+        clean_vin = (vin or "").strip()
+
+        def _exec(conn: Any) -> int:
+            cur = conn.cursor()
+            if clean_vin:
+                cur.execute(
+                    self._sql("DELETE FROM poller_diag_logs WHERE vin = %s OR vin = 'SYSTEM'"),
+                    (clean_vin,),
+                )
+            else:
+                cur.execute("DELETE FROM poller_diag_logs")
+            removed = max(0, int(cur.rowcount or 0))
+            cur.close()
+            return removed
+
+        with self._write_lock:
+            return self._run_with_retry(_exec)
+
     def import_trips_archive(
         self,
         items: List[Dict[str, Any]],

@@ -2400,6 +2400,15 @@ class BackgroundTrackPoller:
             self._prev_diag_poll_ts_ms = 0
         self.last_result = {}
 
+    def clear_diag_memory(self) -> int:
+        """仅清空内存中的采集诊断日志环形缓冲与静置上下文，不影响当前行程或车辆状态快照。"""
+        with self._diag_lock:
+            cleared = len(self._diag_ring)
+            self._diag_ring.clear()
+            self._diag_idle_context.clear()
+            self._prev_diag_poll_ts_ms = 0
+        return cleared
+
     def _query_amap_short_poi(self, amap_key: str, lat: float, lon: float) -> Optional[str]:
         cached = self._lookup_cached_poi(lat, lon, radius_km=0.08)
         if cached:

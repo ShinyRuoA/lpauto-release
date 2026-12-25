@@ -434,6 +434,11 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
             limit=limit,
         )
 
+    @app.post("/api/diag/clear", dependencies=[Depends(require_secret)])
+    def api_clear_diag_logs(payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        raw_vin = str(payload.get("vin") or "").strip() if isinstance(payload, dict) else ""
+        return service.clear_diag_logs(vin=raw_vin or None)
+
     @app.get("/api/ota/status", dependencies=[Depends(require_secret)])
     def api_get_ota_status() -> Dict[str, Any]:
         return {"ok": True, "ota": service.get_ota_status()}

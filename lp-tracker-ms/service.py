@@ -14,8 +14,8 @@ from leap_client import LeapClient, LeapSession
 from ota_updater import OtaUpdateManager
 from poller import BackgroundTrackPoller, PollerConfigValidationError
 
-TRACKER_SERVICE_VERSION = "6.4.5"
-TRACKER_SERVICE_VERSION_CODE = 6_004_005
+TRACKER_SERVICE_VERSION = "6.4.6"
+TRACKER_SERVICE_VERSION_CODE = 6_004_006
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
@@ -495,6 +495,16 @@ class TrackerService:
         if len(v) <= 7:
             return v[:2] + "***"
         return f"{v[:3]}***{v[-4:]}"
+
+    def clear_diag_logs(self, vin: Optional[str] = None) -> Dict[str, Any]:
+        mem_cleared = self.poller.clear_diag_memory()
+        db_cleared = self.db.clear_diag_logs(vin=vin)
+        return {
+            "ok": True,
+            "memory_cleared": mem_cleared,
+            "db_cleared": db_cleared,
+            "total_cleared": mem_cleared + db_cleared,
+        }
 
     def query_diag_logs(
         self,

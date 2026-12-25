@@ -998,6 +998,7 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <button id="diagRefreshBtn" class="pill-btn" type="button">刷新</button>
+          <button id="diagClearBtn" class="pill-btn" style="color:#fca5a5;border-color:rgba(248,113,113,0.32);" type="button">清空日志</button>
           <button id="diagCopyBtn" class="pill-btn" style="background:rgba(0,200,83,0.18);border-color:rgba(0,200,83,0.55);color:#4ade80;font-weight:700;" type="button">📋 一键复制日志</button>
           <button id="diagDownloadBtn" class="pill-btn" type="button">⬇ 下载 .log</button>
         </div>
@@ -4538,6 +4539,25 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   });
   $("diagAbnormalOnly").addEventListener("change", loadDiagLogs);
   $("diagRefreshBtn").addEventListener("click", loadDiagLogs);
+  $("diagClearBtn").addEventListener("click", async () => {
+    if (!window.confirm("确定清空全部采集诊断日志（含内存缓冲与数据库近 72 小时日志）吗？\n\n注：仅清空诊断日志，不会影响任何已录行程、轨迹点与登录凭据。")) {
+      return;
+    }
+    const clearBtn = $("diagClearBtn");
+    const origTxt = clearBtn.textContent;
+    clearBtn.disabled = true;
+    clearBtn.textContent = "清空中...";
+    try {
+      await apiFetch("./api/diag/clear", { method: "POST", json: {} });
+      latestDiagReportText = "";
+      await loadDiagLogs();
+    } catch (err) {
+      window.alert("清空日志失败：" + err.message);
+    } finally {
+      clearBtn.disabled = false;
+      clearBtn.textContent = origTxt;
+    }
+  });
   $("diagCopyBtn").addEventListener("click", async () => {
     if (!latestDiagReportText) {
       await loadDiagLogs();

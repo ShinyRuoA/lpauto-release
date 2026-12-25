@@ -1,23 +1,23 @@
 {
-  "latestVersion": "6.4.5",
-  "latestVersionCode": 6004005,
+  "latestVersion": "6.4.6",
+  "latestVersionCode": 6004006,
   "requiresDockerRebuild": false,
-  "summary": "全面加速跨网同步响应：开启 GZip 压缩、数据库容量热缓存、首屏单连接聚合拉取与多行程轨迹批量预缓存",
+  "summary": "Web 采集诊断日志弹窗新增一键清空操作（同步清理内存环形缓冲与数据库日志表）",
   "highlights": [
-    "开启全局 GZip 响应压缩与数据库统计 60s 内存热缓存，跨网传输体积减少约 85%、状态查询提速数倍",
-    "新增首屏单次聚合同步接口 (/api/sync/bootstrap) 与多行程批量轨迹拉取 (/api/tracks/batch)，消灭串行跨洋等待",
+    "Web 采集诊断日志弹窗新增「清空日志」按钮，支持一键同步清空内存缓冲与数据库近 72 小时诊断记录（不影响任何行程与轨迹点）",
+    "保留全局 GZip 响应压缩、统计热缓存、单次聚合首屏同步与多行程批量轨迹拉取加速",
     "保留 Web 动态采集频率与夜间防风控时段设置（内置四重防封硬性安全红线）"
   ],
   "files": {
-    "app.py": "756db2588bbdcce70a7df6651e900a093465342a6d6bfe9581d3f1769f83f64e",
+    "app.py": "29e7a10a79826758fd1cb3d607505bbbc8585d63a747ce8f9bb893d45ac34b98",
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
-    "db.py": "ce7c1ef1662d60da3422c271887e2796867b971987caff109c2778f873f220bb",
+    "db.py": "8dd16ee7f3c9951b2bf2af616c634f52e01a8d5e8b629e3c61d0556f6c53913a",
     "guide.html": "1e850bfc2b17750a122c02c07aec5efdf39e26ffb72ec70a7a62cf9d6f2b4786",
     "leap_client.py": "6ced5fe851cf3e98edc2197203148f6352f0e5c7f270ed50756adeaa609be954",
     "ota_updater.py": "807211230e286449817713b47209b8467479e65a63e5d4d7a36dcc7a75256ad2",
-    "poller.py": "e119876c8ec726e705eef8b811874266088921b00ce5f06fc36f8ab81dda0796",
+    "poller.py": "0416e5a9089a0ec1c5aefb38758486fc1fb4b5d4713d0dae9849561c2e71eaea",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "19649095fe25d3bec079f03036cb54497d06987346f1f69246ad5aa7f7be703b",
-    "web_ui.py": "b4bdd6231976841b00de93bbf2ccfd480e94e30fdecb13a146e693cb03d85063"
+    "service.py": "dddb40fca8c4e65fd1625b23cd143f518bc9d0e98667c14fb83df0cf3d46bb79",
+    "web_ui.py": "eb9d48b84d3e37c254d0c1dde14b639a50bcd06db3063162f7918818696787c8"
   }
 }
