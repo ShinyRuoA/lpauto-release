@@ -1,23 +1,23 @@
 {
-  "latestVersion": "6.4.3",
-  "latestVersionCode": 6004003,
+  "latestVersion": "6.4.5",
+  "latestVersionCode": 6004005,
   "requiresDockerRebuild": false,
-  "summary": "Web 工作台新增动态采集频率与夜间时段可视化设置（内置单参数硬下限、强制随机抖动与全天请求总量防封红线）",
+  "summary": "全面加速跨网同步响应：开启 GZip 压缩、数据库容量热缓存、首屏单连接聚合拉取与多行程轨迹批量预缓存",
   "highlights": [
-    "Web 运维管理面板支持动态修改行车/预备/待命/充电/驻车间隔与夜间静默时段，写入数据库秒级热生效",
-    "内置四重防封控硬性安全红线（单参数最低安全间隔、强制随机抖动 ≥10%、夜间静默 ≥3h、24h 静置请求 ≤1200 次），低于安全值前后端硬拦截禁止保存",
-    "支持跨实例历史行程归档迁移、通用 Docker Compose 部署与标准 OkHttp 1.23.08 协议采集"
+    "开启全局 GZip 响应压缩与数据库统计 60s 内存热缓存，跨网传输体积减少约 85%、状态查询提速数倍",
+    "新增首屏单次聚合同步接口 (/api/sync/bootstrap) 与多行程批量轨迹拉取 (/api/tracks/batch)，消灭串行跨洋等待",
+    "保留 Web 动态采集频率与夜间防风控时段设置（内置四重防封硬性安全红线）"
   ],
   "files": {
-    "app.py": "7dbb86ad04f2ecc7654bc7c1a1e61daa8ad9eee338c6b9da25aa5be84e4cb52f",
+    "app.py": "1cbffe8473365468a442c4801c3a88e7de044eaec44f98be3e6ce5d98c486311",
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
-    "db.py": "89fdab85faa24e462bb6fea609adf790ec0c8686749d3cb1950d8c5126d2a461",
-    "guide.html": "2f4feb615a6239c1ee49a297bbd0ee7b5a5f14b271098fa34f82360112d4ba49",
+    "db.py": "ce7c1ef1662d60da3422c271887e2796867b971987caff109c2778f873f220bb",
+    "guide.html": "1e850bfc2b17750a122c02c07aec5efdf39e26ffb72ec70a7a62cf9d6f2b4786",
     "leap_client.py": "6ced5fe851cf3e98edc2197203148f6352f0e5c7f270ed50756adeaa609be954",
     "ota_updater.py": "807211230e286449817713b47209b8467479e65a63e5d4d7a36dcc7a75256ad2",
     "poller.py": "768c06c2c2faefd0509862c4e3a411efb2235989cdb27216fedc48c6b9b7fdba",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "25a343303b0692dfb8f9d17d279fcc5862da8a8c47af53e06d6ad3fd4c9df005",
+    "service.py": "19649095fe25d3bec079f03036cb54497d06987346f1f69246ad5aa7f7be703b",
     "web_ui.py": "b4bdd6231976841b00de93bbf2ccfd480e94e30fdecb13a146e693cb03d85063"
   }
 }

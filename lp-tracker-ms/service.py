@@ -14,8 +14,8 @@ from leap_client import LeapClient, LeapSession
 from ota_updater import OtaUpdateManager
 from poller import BackgroundTrackPoller, PollerConfigValidationError
 
-TRACKER_SERVICE_VERSION = "6.4.3"
-TRACKER_SERVICE_VERSION_CODE = 6_004_003
+TRACKER_SERVICE_VERSION = "6.4.5"
+TRACKER_SERVICE_VERSION_CODE = 6_004_005
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
@@ -276,6 +276,61 @@ class TrackerService:
             "trips": trips,
             "count": len(trips),
             "live_vehicle": self.poller.live_vehicle_snapshot(effective_vin or None),
+        }
+
+    def get_sync_bootstrap(
+        self,
+        vin: Optional[str] = None,
+        limit: int = 100,
+    ) -> Dict[str, Any]:
+        effective_vin = (vin or "").strip()
+        if not effective_vin:
+            session = self.db.load_session()
+            effective_vin = session.selected_vin if session else ""
+        bundle = self.db.fetch_sync_bootstrap(vin=effective_vin or None, limit=limit)
+        trips = bundle["trips"]
+        if trips:
+            needs_inherit = False
+            pending_keys: List[Tuple[int, str]] = []
+            for row in trips:
+                tid = int(row.get("id") or 0)
+                st = str(row.get("status") or "")
+                miss_s = (not str(row.get("start_location") or "").strip()) and row.get("start_lat") is not None and row.get("start_lon") is not None
+                miss_e = (st == "completed") and (not str(row.get("end_location") or "").strip()) and row.get("end_lat") is not None and row.get("end_lon") is not None
+                if tid > 0 and (miss_s or miss_e):
+                    key = (tid, f"{st}:{int(miss_s)}:{int(miss_e)}")
+                    if key not in self._inherit_checked_keys:
+                        needs_inherit = True
+                        pending_keys.append(key)
+            if needs_inherit:
+                if len(self._inherit_checked_keys) > 512:
+                    self._inherit_checked_keys.clear()
+                self._inherit_checked_keys.update(pending_keys)
+                try:
+                    if self.db.auto_inherit_known_trip_locations(vin=effective_vin or None) > 0:
+                        trips = self.db.list_trips(vin=effective_vin or None, limit=limit)
+                except Exception:
+                    pass
+        return {
+            "ok": True,
+            "vin": effective_vin,
+            "trips": trips,
+            "count": len(trips),
+            "parked_drains": bundle["parked_drains"],
+            "vehicle_profile": bundle["vehicle_profile"],
+            "live_vehicle": self.poller.live_vehicle_snapshot(effective_vin or None),
+        }
+
+    def query_tracks_batch(
+        self,
+        trip_ids: List[int],
+        max_points_per_trip: int = 5000,
+    ) -> Dict[str, Any]:
+        tracks_map = self.db.query_tracks_batch(trip_ids=trip_ids, max_points_per_trip=max_points_per_trip)
+        return {
+            "ok": True,
+            "count": len(tracks_map),
+            "tracks": tracks_map,
         }
 
     def delete_trip(self, trip_id: int) -> Dict[str, Any]:

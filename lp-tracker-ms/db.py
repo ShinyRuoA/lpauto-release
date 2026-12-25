@@ -534,6 +534,7 @@ class TrackerDatabase:
 
     PG_POOL_MAX_SIZE = 2
     PG_IDLE_CLOSE_SEC = 75.0
+    STATS_CACHE_TTL_SEC = 60.0
     MAX_STORED_CHARGE_CYCLES = 2000
 
     def __init__(self, database_url: str, api_secret: str, pg_idle_close_sec: float = PG_IDLE_CLOSE_SEC):
@@ -557,6 +558,7 @@ class TrackerDatabase:
         self._last_point_by_trip_id: Dict[int, Optional[Dict[str, Any]]] = {}
         self._profile_cap_by_vin: Dict[str, Optional[float]] = {}
         self._has_pending_ec_by_vin: Dict[str, bool] = {}
+        self._stats_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._diag_insert_counter: int = 0
         self._sqlite_file_path: Optional[str] = None
 
@@ -581,6 +583,10 @@ class TrackerDatabase:
 
     def _sql(self, query: str) -> str:
         return query.replace("%s", "?") if self.is_sqlite else query
+
+    def _invalidate_stats_cache(self) -> None:
+        with self._lock:
+            self._stats_cache.clear()
 
     @staticmethod
     def _safe_close_pg(conn: Any) -> None:
@@ -1339,6 +1345,7 @@ class TrackerDatabase:
                 }
             else:
                 self._last_point_by_trip_id[created_id] = None
+            self._stats_cache.clear()
         return created_id
 
     def append_point(
@@ -1512,6 +1519,7 @@ class TrackerDatabase:
                 updated["point_count"] = int(updated.get("point_count") or 0) + 1
                 updated["updated_at_ms"] = ts_now
                 self._active_trip_by_vin[sample.vin] = updated
+            self._stats_cache.clear()
 
     def update_active_trip_telemetry(
         self,
@@ -1688,6 +1696,7 @@ class TrackerDatabase:
             for k, v in list(self._active_trip_by_vin.items()):
                 if v is not None and int(v.get("id") or 0) == tid:
                     self._active_trip_by_vin.pop(k, None)
+            self._stats_cache.clear()
 
     def delete_trip(self, trip_id: int) -> bool:
         tid = int(trip_id)
@@ -1732,11 +1741,14 @@ class TrackerDatabase:
 
         with self._write_lock:
             deleted = self._run_with_retry(_exec)
+        if deleted:
+            self._invalidate_stats_cache()
         with self._lock:
             self._last_point_by_trip_id.pop(tid, None)
             for k, v in list(self._active_trip_by_vin.items()):
                 if v is not None and int(v.get("id") or 0) == tid:
                     self._active_trip_by_vin.pop(k, None)
+            self._stats_cache.clear()
         return deleted
 
     def list_trips(
@@ -2150,6 +2162,13 @@ class TrackerDatabase:
         return self._run_with_retry(_exec)
 
     def get_stats(self, vin: Optional[str] = None) -> Dict[str, Any]:
+        cache_key = (vin or "").strip() or "__ALL__"
+        now_mono = time.monotonic()
+        with self._lock:
+            cached = self._stats_cache.get(cache_key)
+            if cached is not None and (now_mono - cached[0]) < self.STATS_CACHE_TTL_SEC:
+                return dict(cached[1])
+
         def _exec(conn: Any) -> Dict[str, Any]:
             cur = conn.cursor()
             if vin:
@@ -2260,7 +2279,10 @@ class TrackerDatabase:
             cur.close()
             return stats
 
-        return self._run_with_retry(_exec)
+        computed = self._run_with_retry(_exec)
+        with self._lock:
+            self._stats_cache[cache_key] = (time.monotonic(), dict(computed))
+        return computed
 
     # ------------------------------------------------------------ 充后里程与电价配置同步（零经纬度坐标落库）
 
@@ -4474,6 +4496,8 @@ class TrackerDatabase:
 
         with self._write_lock:
             ins_t, upd_t, ins_p = self._run_with_retry(_exec)
+        if ins_t > 0 or upd_t > 0 or ins_p > 0:
+            self._invalidate_stats_cache()
 
         health_cnt = 0
         if isinstance(health_snapshots, list):
@@ -4514,3 +4538,133 @@ class TrackerDatabase:
             "health_upserted": health_cnt,
             "parked_drains_repaired": repaired_drains,
         }
+
+    def query_tracks_batch(
+        self,
+        trip_ids: List[int],
+        max_points_per_trip: int = 5000,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """单连接单条 SQL 批量拉取多趟行程的轨迹点（配合 GZip 一次往返完成手机端 15 趟静默预热，消除逐条跨洋请求延迟）。"""
+        clean_ids: List[int] = []
+        seen: set[int] = set()
+        for raw_id in (trip_ids or []):
+            try:
+                tid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if tid > 0 and tid not in seen:
+                seen.add(tid)
+                clean_ids.append(tid)
+                if len(clean_ids) >= 20:
+                    break
+        if not clean_ids:
+            return {}
+
+        safe_per_trip = max(1, min(int(max_points_per_trip), 10_000))
+        select_cols = (
+            "trip_id, ts_ms, lat, lon, speed_kmh, soc, mileage_km, gear, coord_system, "
+            "voltage_v, current_a, battery_temp_c, interior_temp_c, thermal_active, fuel_soc"
+        )
+        optional_battery_cols = ("voltage_v", "current_a", "battery_temp_c", "interior_temp_c", "thermal_active", "fuel_soc")
+        placeholders = ", ".join(["%s"] * len(clean_ids))
+
+        def _exec(conn: Any) -> Dict[str, List[Dict[str, Any]]]:
+            cur = conn.cursor()
+            cur.execute(
+                self._sql(
+                    f"""
+                    SELECT {select_cols}
+                    FROM track_points
+                    WHERE trip_id IN ({placeholders})
+                    ORDER BY trip_id ASC, ts_ms ASC, id ASC
+                    """
+                ),
+                tuple(clean_ids),
+            )
+            grouped: Dict[str, List[Dict[str, Any]]] = {str(tid): [] for tid in clean_ids}
+            for r in cur.fetchall():
+                item = dict(r)
+                key = str(item.get("trip_id") or "")
+                bucket = grouped.get(key)
+                if bucket is None or len(bucket) >= safe_per_trip:
+                    continue
+                for opt_key in optional_battery_cols:
+                    if item.get(opt_key) is None:
+                        item.pop(opt_key, None)
+                bucket.append(item)
+            cur.close()
+            return grouped
+
+        return self._run_with_retry(_exec)
+
+    def fetch_sync_bootstrap(
+        self,
+        vin: Optional[str] = None,
+        limit: int = 100,
+    ) -> Dict[str, Any]:
+        """单连接一次性打包查询行程列表、驻车掉电与爱车配置档案，将手机端进「行驶」页的 4 次串行跨洋请求压缩为 1 次。"""
+        clean_vin = (vin or "").strip()
+        safe_limit = max(1, min(int(limit), 250))
+
+        def _exec(conn: Any) -> Dict[str, Any]:
+            cur = conn.cursor()
+            if clean_vin:
+                cur.execute(
+                    self._sql(
+                        """
+                        SELECT * FROM trips
+                        WHERE vin = %s
+                        ORDER BY start_time_ms DESC
+                        LIMIT %s
+                        """
+                    ),
+                    (clean_vin, safe_limit),
+                )
+            else:
+                cur.execute(
+                    self._sql(
+                        """
+                        SELECT * FROM trips
+                        ORDER BY start_time_ms DESC
+                        LIMIT %s
+                        """
+                    ),
+                    (safe_limit,),
+                )
+            trips = [dict(r) for r in cur.fetchall()]
+
+            drains: List[Dict[str, Any]] = []
+            profile: Optional[Dict[str, Any]] = None
+            if clean_vin:
+                cur.execute(
+                    self._sql(
+                        """
+                        SELECT * FROM parked_drain_logs
+                        WHERE vin = %s
+                        ORDER BY start_time_ms DESC
+                        LIMIT 100
+                        """
+                    ),
+                    (clean_vin,),
+                )
+                drains = [dict(r) for r in cur.fetchall()]
+
+                cur.execute(
+                    self._sql("SELECT profile_cipher FROM vehicle_profiles WHERE vin = %s"),
+                    (clean_vin,),
+                )
+                p_row = cur.fetchone()
+                if p_row:
+                    try:
+                        profile = self.cipher.decrypt_json(str(p_row["profile_cipher"]))
+                    except Exception:
+                        profile = None
+
+            cur.close()
+            return {
+                "trips": trips,
+                "parked_drains": drains,
+                "vehicle_profile": profile,
+            }
+
+        return self._run_with_retry(_exec)
