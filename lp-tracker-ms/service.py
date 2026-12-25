@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import math
 import threading
 import time
@@ -14,10 +15,41 @@ from leap_client import LeapClient, LeapSession
 from ota_updater import OtaUpdateManager
 from poller import BackgroundTrackPoller, PollerConfigValidationError
 
-TRACKER_SERVICE_VERSION = "6.4.6"
-TRACKER_SERVICE_VERSION_CODE = 6_004_006
+TRACKER_SERVICE_VERSION = "6.4.7"
+TRACKER_SERVICE_VERSION_CODE = 6_004_007
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
+
+_WEAK_SECRET_BLACKLIST = {
+    "12345678",
+    "123456789",
+    "1234567890",
+    "87654321",
+    "0987654321",
+    "abcdefgh",
+    "password",
+    "password123",
+    "admin123",
+    "admin888",
+    "changeme",
+    "changeme123",
+    "api_secret",
+    "leapauto",
+    "please_change_to_a_strong_secret_16chars",
+}
+
+
+def validate_api_secret_strength(secret: str) -> Optional[str]:
+    """校验 API_SECRET 复杂度：拒绝过短、全重复字符或常见默认弱口令（返回 None 表示通过，否则返回拒绝原因）。"""
+    cleaned = (secret or "").strip()
+    if len(cleaned) < 8:
+        return "环境变量 API_SECRET 未设置或长度不足 8 位"
+    lower = cleaned.lower()
+    if lower in _WEAK_SECRET_BLACKLIST:
+        return "环境变量 API_SECRET 过于简单（命中常见弱口令黑名单），请更换为 12~16 位以上字母+数字强密码"
+    if len(set(lower)) <= 2:
+        return "环境变量 API_SECRET 字符过于单一（如全重复数字/字母），请更换为复杂强密码"
+    return None
 
 
 def verify_api_secret(provided: str, expected: str) -> bool:
@@ -40,18 +72,43 @@ def derive_web_session_token(api_secret: str) -> str:
     ).hexdigest()
 
 
+_TRUSTED_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _is_trusted_proxy_peer(peer_host: Optional[str]) -> bool:
+    """仅当直连 TCP 对端严格属于本机回环、RFC1918 容器网桥/内网反代或 CGNAT 网关网段时，才信任其追加的 X-Forwarded-For 头。"""
+    raw = (peer_host or "").strip()
+    if not raw or raw.lower() in ("unknown", "testclient", "localhost"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(raw.split("%")[0])
+        return any(ip_obj in net for net in _TRUSTED_PROXY_NETS)
+    except ValueError:
+        return False
+
+
 def extract_client_ip(xff_header: Optional[str], fallback_host: Optional[str] = "unknown") -> str:
-    """提取反向代理网关追加在 X-Forwarded-For 最右侧的真实来源 IP，防止客户端伪造首部绕过限流。"""
-    if xff_header:
+    """提取真实来源 IP：内网反代后取 X-Forwarded-For 最右侧追加 IP；若公网裸露端口直连则忽略伪造的 XFF 头强制取真实 TCP 对端 IP。"""
+    clean_host = (fallback_host or "").strip()
+    if xff_header and _is_trusted_proxy_peer(clean_host):
         parts = [p.strip() for p in xff_header.split(",") if p.strip()]
         if parts:
             return parts[-1][:64]
-    clean_host = (fallback_host or "").strip()
     return (clean_host or "unknown")[:64]
 
 
 class AuthRateLimiter:
-    """轻量内存滑动窗口鉴权防爆破限流器（连续失败达阈值触发临时锁定，正确密钥零延迟放行）。"""
+    """内存滑动窗口 + 阶梯指数退避防爆破限流器（初犯锁 5 分钟 -> 再犯锁 30 分钟 -> 累犯锁 6 小时，正确密钥零延迟放行）。"""
 
     MAX_TRACKED_KEYS = 512
 
@@ -59,14 +116,17 @@ class AuthRateLimiter:
         self,
         max_failures: int = 5,
         window_sec: float = 60.0,
-        lockout_sec: float = 60.0,
+        lockout_sec: float = 300.0,
+        max_lockout_sec: float = 21600.0,
     ):
         self.max_failures = max(2, int(max_failures))
         self.window_sec = max(5.0, float(window_sec))
         self.lockout_sec = max(5.0, float(lockout_sec))
+        self.max_lockout_sec = max(self.lockout_sec, float(max_lockout_sec))
         self._lock = threading.Lock()
         self._failures: Dict[str, List[float]] = {}
         self._locked_until: Dict[str, float] = {}
+        self._strikes: Dict[str, int] = {}
 
     def _prune(self, now_sec: float) -> None:
         if len(self._failures) + len(self._locked_until) < self.MAX_TRACKED_KEYS:
@@ -87,6 +147,7 @@ class AuthRateLimiter:
         while len(self._locked_until) >= self.MAX_TRACKED_KEYS:
             oldest_locked = next(iter(self._locked_until))
             self._locked_until.pop(oldest_locked, None)
+            self._strikes.pop(oldest_locked, None)
 
     def is_locked(self, client_key: str, now_sec: Optional[float] = None) -> Tuple[bool, int]:
         key = (client_key or "unknown").strip() or "unknown"
@@ -111,10 +172,14 @@ class AuthRateLimiter:
             recent = [t for t in self._failures.get(key, []) if t > cutoff]
             recent.append(cur)
             if len(recent) >= self.max_failures:
-                lock_until = cur + self.lockout_sec
+                strike = self._strikes.get(key, 0) + 1
+                self._strikes[key] = strike
+                multiplier = 1.0 if strike == 1 else (6.0 if strike == 2 else 72.0)
+                penalty_sec = min(self.max_lockout_sec, self.lockout_sec * multiplier)
+                lock_until = cur + penalty_sec
                 self._locked_until[key] = lock_until
                 self._failures.pop(key, None)
-                return True, max(1, int(math.ceil(self.lockout_sec)))
+                return True, max(1, int(math.ceil(penalty_sec)))
             self._failures[key] = recent
             return False, 0
 
@@ -122,6 +187,7 @@ class AuthRateLimiter:
         key = (client_key or "unknown").strip() or "unknown"
         with self._lock:
             self._failures.pop(key, None)
+            self._strikes.pop(key, None)
 
 
 class TrackerService:

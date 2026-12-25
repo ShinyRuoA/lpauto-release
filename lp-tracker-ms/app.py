@@ -29,7 +29,7 @@ except ImportError:
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from db import TrackerDatabase, normalize_database_url
@@ -43,6 +43,7 @@ from service import (
     WEB_AUTH_COOKIE_NAME,
     TrackerService,
     extract_client_ip,
+    validate_api_secret_strength,
 )
 from web_ui import render_dashboard_html, render_deploy_guide_html
 
@@ -171,6 +172,17 @@ def _build_web_auth_set_cookie(token: str, remember: bool, is_https: bool) -> st
     return f"{WEB_AUTH_COOKIE_NAME}={token}; {age_part}Path=/; HttpOnly; SameSite=Lax"
 
 
+MAX_DEFAULT_REQUEST_BODY_BYTES = 512 * 1024  # 512 KB
+MAX_ARCHIVE_IMPORT_BODY_BYTES = 15 * 1024 * 1024  # 15 MB
+
+SECURITY_RESPONSE_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow, noarchive",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+}
+
+
 def build_fastapi_app(service: TrackerService) -> FastAPI:
     app = FastAPI(
         title="LeapAuto Private Cloud Tracker (ModelScope)",
@@ -180,6 +192,41 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
         openapi_url=None,
     )
     app.add_middleware(GZipMiddleware, minimum_size=500)
+
+    @app.middleware("http")
+    async def security_headers_and_body_size_guard(request: Request, call_next):
+        max_bytes = (
+            MAX_ARCHIVE_IMPORT_BODY_BYTES
+            if request.url.path.endswith("/api/backup/import-trips")
+            else MAX_DEFAULT_REQUEST_BODY_BYTES
+        )
+        cl_raw = request.headers.get("content-length")
+        if cl_raw:
+            try:
+                if int(cl_raw) > max_bytes:
+                    return JSONResponse(
+                        status_code=413,
+                        content={"detail": f"请求体超出安全大小上限（最大允许 {max_bytes // 1024} KB）"},
+                        headers=SECURITY_RESPONSE_HEADERS,
+                    )
+            except ValueError:
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": "无效的 Content-Length 请求头"},
+                    headers=SECURITY_RESPONSE_HEADERS,
+                )
+        if request.method in ("POST", "PUT", "PATCH"):
+            body_bytes = await request.body()
+            if len(body_bytes) > max_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={"detail": f"请求体超出安全大小上限（最大允许 {max_bytes // 1024} KB）"},
+                    headers=SECURITY_RESPONSE_HEADERS,
+                )
+        resp = await call_next(request)
+        for hk, hv in SECURITY_RESPONSE_HEADERS.items():
+            resp.headers.setdefault(hk, hv)
+        return resp
 
     def require_secret(
         request: Request,
@@ -501,8 +548,9 @@ def build_fastapi_app(service: TrackerService) -> FastAPI:
 
 def create_runtime() -> Tuple[FastAPI, BackgroundTrackPoller]:
     api_secret = os.getenv("API_SECRET", "").strip()
-    if len(api_secret) < 8:
-        raise RuntimeError("环境变量 API_SECRET 未设置或长度不足 8 位，请在容器环境变量或平台密文变量（Secrets）中配置后重启服务")
+    weak_reason = validate_api_secret_strength(api_secret)
+    if weak_reason:
+        raise RuntimeError(f"{weak_reason}（请在容器环境变量或平台密文变量 Secrets 中修改后重启服务）")
 
     database_url, is_fallback = resolve_database_url(os.getenv("DATABASE_URL", ""))
     if is_fallback:

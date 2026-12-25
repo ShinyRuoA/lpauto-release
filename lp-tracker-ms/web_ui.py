@@ -1527,7 +1527,25 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       });
       cookieSessionActive = true;
       statusData = (loginRes && loginRes.status) ? loginRes.status : await apiFetch("./api/status");
-      saveSecret(apiSecret, remember);
+
+      // 优先仅使用 HttpOnly 签名会话 Cookie（防恶意浏览器插件读取 localStorage 明文密钥）；
+      // 仅当处于跨域 iframe 导致第三方 Cookie 被浏览器拦截时，才自动降级保存至本地存储
+      let cookieWorksStandalone = false;
+      try {
+        const probeResp = await fetch("./api/poller/config", {
+          method: "GET",
+          credentials: "same-origin",
+          headers: { "X-Tracker-Requested-With": "LeapAutoWeb" }
+        });
+        cookieWorksStandalone = (probeResp && probeResp.status === 200);
+      } catch (_e) {}
+
+      if (cookieWorksStandalone) {
+        apiSecret = "";
+        clearSavedSecret();
+      } else {
+        saveSecret(apiSecret, remember);
+      }
       enterWorkspaceImmediate();
       await reloadAllData(true);
     } catch (err) {
@@ -4653,15 +4671,20 @@ _DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
   });
 
-  // 已登录会话（服务端签名 Cookie 或本机已保存密钥）刷新时 0ms 直进主工作台，彻底消除密码页闪现
+  // 已登录会话（服务端签名 HttpOnly Cookie 优先，跨域 iframe 降级存储兜底）刷新时 0ms 直进主工作台
   const serverPreAuthed = $("appShell").getAttribute("data-preauthed") === "1";
   const saved = readSavedSecret();
   rememberSessionPref = readRememberPref();
-  if (serverPreAuthed || (saved && saved.length >= 8)) {
-    cookieSessionActive = serverPreAuthed;
-    if (saved && saved.length >= 8) {
-      apiSecret = saved;
-    }
+  if (serverPreAuthed) {
+    cookieSessionActive = true;
+    apiSecret = "";
+    // HttpOnly Cookie 已生效时自动清理旧版遗留在 localStorage 的明文密钥
+    if (saved) clearSavedSecret();
+    enterWorkspaceImmediate();
+    reloadAllData(true);
+  } else if (saved && saved.length >= 8) {
+    cookieSessionActive = false;
+    apiSecret = saved;
     enterWorkspaceImmediate();
     reloadAllData(true);
   }

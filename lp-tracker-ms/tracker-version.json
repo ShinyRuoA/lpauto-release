@@ -1,15 +1,15 @@
 {
-  "latestVersion": "6.4.6",
-  "latestVersionCode": 6004006,
+  "latestVersion": "6.4.7",
+  "latestVersionCode": 6004007,
   "requiresDockerRebuild": false,
-  "summary": "Web 采集诊断日志弹窗新增一键清空操作（同步清理内存环形缓冲与数据库日志表）",
+  "summary": "全面加固 Web 服务公网安全：阶梯指数防爆破封锁、防伪造 X-Forwarded-For、HttpOnly 免明文落浏览器、防搜索引擎收录头与请求体防洪上限",
   "highlights": [
-    "Web 采集诊断日志弹窗新增「清空日志」按钮，支持一键同步清空内存缓冲与数据库近 72 小时诊断记录（不影响任何行程与轨迹点）",
-    "保留全局 GZip 响应压缩、统计热缓存、单次聚合首屏同步与多行程批量轨迹拉取加速",
-    "保留 Web 动态采集频率与夜间防风控时段设置（内置四重防封硬性安全红线）"
+    "鉴权防爆破升级为阶梯指数封锁（5分钟 -> 30分钟 -> 6小时），新增弱密码启动拦截与公网裸露端口防伪造 X-Forwarded-For 保护",
+    "Web 独立页面登录成功后自动清理 localStorage 明文密钥（纯靠 HttpOnly 签名 Cookie 会话），并新增防搜索引擎收录、零 Referer 泄露与请求体大小上限保护",
+    "保留 Web 采集诊断日志一键清空、防封动态调频护栏与全局 GZip 同步加速"
   ],
   "files": {
-    "app.py": "29e7a10a79826758fd1cb3d607505bbbc8585d63a747ce8f9bb893d45ac34b98",
+    "app.py": "c172c0ab278e2e7e4cc61ee78372cc0da95f95a76974ec91d2bf6faea80fb4ca",
     "bootstrap.py": "de19bbce02b40dc11743445bf8527649c81dead75bc467f541af3379ded548c8",
     "db.py": "8dd16ee7f3c9951b2bf2af616c634f52e01a8d5e8b629e3c61d0556f6c53913a",
     "guide.html": "1e850bfc2b17750a122c02c07aec5efdf39e26ffb72ec70a7a62cf9d6f2b4786",
@@ -17,7 +17,7 @@
     "ota_updater.py": "807211230e286449817713b47209b8467479e65a63e5d4d7a36dcc7a75256ad2",
     "poller.py": "0416e5a9089a0ec1c5aefb38758486fc1fb4b5d4713d0dae9849561c2e71eaea",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "dddb40fca8c4e65fd1625b23cd143f518bc9d0e98667c14fb83df0cf3d46bb79",
-    "web_ui.py": "eb9d48b84d3e37c254d0c1dde14b639a50bcd06db3063162f7918818696787c8"
+    "service.py": "35b6d6a2b207bb20c270108283dcc691fadc07c8948f0571ab3adb38db246586",
+    "web_ui.py": "c2c1b01c1a1bb78bdee04da09d053e5f3d8d34047fede957f127190f11b936df"
   }
 }
