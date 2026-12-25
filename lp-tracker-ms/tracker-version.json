@@ -1,23 +1,23 @@
 {
-  "latestVersion": "6.4.10",
-  "latestVersionCode": 6004010,
+  "latestVersion": "6.4.11",
+  "latestVersionCode": 6004011,
   "requiresDockerRebuild": false,
-  "summary": "服务端二轮深度审核加固：封堵 HF /_gradio 公网免密暴露、修复 Token 续期吞没 WAF 405、消除 PG 缓存回填竞态与退出 CSRF",
+  "summary": "像素级对齐零跑官方 1.23.08 最新抓包请求头：升级 User-Agent 为 okhttp/4.12.0、x-subversion 为 3.26.5-1 及小写 charset=utf-8",
   "highlights": [
-    "封堵 HF ZeroGPU 模式下 /_gradio* 子挂载路径的公网免密访问（防止外部白刷 GPU 额度与上传口），关闭 Gradio 遥测并为 /api/auth/logout 补齐防跨站校验",
-    "修复 Token 续期遇到 WAF 405 时被异常吞没导致熔断漏触发或误报缺少手机号的问题，并释放连通性探针临时连接池",
-    "消除 PostgreSQL 并发读缓存旧值回写竞态，统一 chunked 流式超大包返回精准 HTTP 413 并优化深度休眠诊断日志配色"
+    "严格对齐官方 App 1.23.08 实车抓包特征：User-Agent 升级至 okhttp/4.12.0、x-subversion 升级至 3.26.5-1（存量会话自动热迁移无需重导凭据）、Content-Type 统一小写 charset=utf-8",
+    "保留车机锁车深度休眠 1h/6h 阶梯隐身降频（减少 ~70% 无效空刷）与 WAF 405/403 四级长冷却熔断保护",
+    "保留全套公网安全加固（防伪造 IP、阶梯防爆破、HttpOnly 免明文落浏览器、/_gradio 封口与流式请求体防洪）"
   ],
   "files": {
     "app.py": "5b5a9cfbed2694d3416d496a225b94abe6ec88c4baae23978b7d8882435fcd50",
     "bootstrap.py": "452b84b939d9614e61da61692e7ec27152c7809d939810d40794162632a60798",
     "db.py": "e107767b6bc9125683823493fc6a30ac7b7566b4e01e18af11a7b8e015d9cedf",
     "guide.html": "1e850bfc2b17750a122c02c07aec5efdf39e26ffb72ec70a7a62cf9d6f2b4786",
-    "leap_client.py": "5e9f54134b2e63b79e604e7cf9a666e473eedfb85c918649faefd17dc5fcba3c",
+    "leap_client.py": "e74e3236497f7f4f1590123c8dbdd57d7ce28c0d5efeca8a2929a44ae33b05ab",
     "ota_updater.py": "4c4a105c4ddd71800a2ce6e61d129bad1f78bc20c4cea187c107cfc9f7dc5c34",
     "poller.py": "7d7be1fd03a5b36396bd131a1ed1a6bfbff407227ef6477a87040ec2292aa394",
     "requirements.txt": "f4c72b7296154157c461f14c0784910ff8280e78112aebca2c3898c7e36a7a56",
-    "service.py": "a5c597cda57414a11beab6fb377e2b8b34144a20fa726ddc9d6a0c8e05a7d293",
+    "service.py": "4b70014be7e057f4864a9de719bc4bdd98d99a984db3dece29568af65e45427e",
     "web_ui.py": "1382450d5c0fa22e06c5a89cf1c52cc0516fd6513d0dca1daf22154dc700db58"
   }
 }

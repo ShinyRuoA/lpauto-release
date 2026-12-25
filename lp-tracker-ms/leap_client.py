@@ -30,8 +30,8 @@ DRIVING_RECORD_HOST = "https://appgateway.leapmotor.com"
 LAST_WEEK_EC_PATH = "/carownerservice/v3/api/drivingrecord/getLastweekEC"
 
 DEFAULT_APP_VERSION = "1.23.08"
-DEFAULT_SUB_VERSION = "3.24.5-1"
-DEFAULT_OKHTTP_UA = "okhttp/4.9.3"
+DEFAULT_SUB_VERSION = "3.26.5-1"
+DEFAULT_OKHTTP_UA = "okhttp/4.12.0"
 
 
 def configure_okhttp_session(sess: requests.Session) -> requests.Session:
@@ -732,7 +732,9 @@ class LeapSession:
             app_version=DEFAULT_APP_VERSION
             if str(data.get("appVersion") or "") in ("", "1.23.00", "1.23.05")
             else str(data.get("appVersion")),
-            sub_version=str(data.get("subVersion") or DEFAULT_SUB_VERSION),
+            sub_version=DEFAULT_SUB_VERSION
+            if str(data.get("subVersion") or "") in ("", "3.24.5-1")
+            else str(data.get("subVersion")),
             vehicles=list(data.get("vehicles") or []),
         )
 
@@ -1322,7 +1324,7 @@ class LeapClient:
         raw_body_bytes: Optional[bytes] = None
         if is_real_session and json_body is not None:
             raw_body_bytes = json.dumps(json_body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            req_headers.setdefault("Content-Type", "application/json; charset=UTF-8")
+            req_headers.setdefault("Content-Type", "application/json; charset=utf-8")
 
         try:
             if is_real_session and raw_body_bytes is not None:
@@ -1722,7 +1724,7 @@ class LeapClient:
         probe_client = cls(session=dummy_session, http_session=http_session, timeout_sec=timeout_sec)
         target_url = f"{DRIVING_RECORD_HOST}/app/app-signal-service/signal/info/query"
         hdrs = probe_client.new_gateway_headers({"vin": placeholder_vin}, need_login=True)
-        hdrs["Content-Type"] = "application/json; charset=UTF-8"
+        hdrs["Content-Type"] = "application/json; charset=utf-8"
         body = json.dumps({"vin": placeholder_vin}, separators=(",", ":")).encode("utf-8")
         try:
             try:

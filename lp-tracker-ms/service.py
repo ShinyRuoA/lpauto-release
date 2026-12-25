@@ -15,8 +15,8 @@ from leap_client import LeapClient, LeapSession
 from ota_updater import OtaUpdateManager
 from poller import BackgroundTrackPoller, PollerConfigValidationError
 
-TRACKER_SERVICE_VERSION = "6.4.10"
-TRACKER_SERVICE_VERSION_CODE = 6_004_010
+TRACKER_SERVICE_VERSION = "6.4.11"
+TRACKER_SERVICE_VERSION_CODE = 6_004_011
 WEB_AUTH_COOKIE_NAME = "lp_tracker_session"
 WEB_AUTH_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
 
