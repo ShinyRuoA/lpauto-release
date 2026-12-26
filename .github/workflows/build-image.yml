@@ -28,5 +28,6 @@ jobs:
           context: ./lp-tracker-ms
           file: ./lp-tracker-ms/Dockerfile
           push: true
-          platforms: linux/amd64
-          tags: ghcr.io/shinyruoa/lp-tracker:latest
+          platforms: linux/arm64
+          provenance: false
+          tags: ghcr.io/shinyruoa/lp-tracker:arm64
